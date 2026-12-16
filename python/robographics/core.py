@@ -276,11 +276,20 @@ class WorldBatch:
 class Renderer:
     """GPU resources stay allocated across calls. Use one renderer per rendering thread."""
 
-    def __init__(self, width=640, height=480, *, shadow_size=1024, quality="studio"):
+    def __init__(self, width=640, height=480, *, shadow_size=1024, quality="studio", device="auto"):
         if quality not in ("training", "studio"):
             raise ValueError("Expected quality 'training' or 'studio'")
         self._training = quality == "training"
-        self._gpu = Engine(width, height, 64 if self._training else shadow_size, self._training)
+        if device not in ("auto", "cuda"):
+            raise ValueError("Expected device 'auto' or 'cuda'")
+        self._gpu = Engine(
+            width, height, 64 if self._training else shadow_size, self._training, device == "cuda"
+        )
+        self._cuda = None
+        if device == "cuda":
+            from .cuda import CudaOutput
+
+            self._cuda = CudaOutput(self._gpu, width, height)
         self.width, self.height = width, height
         self.adapter = self._gpu.adapter
         self._active = None
@@ -356,7 +365,7 @@ class Renderer:
     def _capture(self, source, cameras, full, transforms=None):
         output = None
         for total, start, stop, uniforms, rows, first in self._inputs(source, cameras, transforms):
-            data = self._gpu.render(uniforms, rows, full, first)
+            data = self._gpu.render(uniforms, rows, full, first, False)
             chunk = self._decode(data, stop - start, full)
             if stop - start == total:
                 return chunk if full else chunk[0]
@@ -379,6 +388,18 @@ class Renderer:
         ids = np.frombuffer(scalar, "<u4", count, 4 * count).reshape(shape)
         normals = np.frombuffer(packed_normals, "<f4").reshape(*shape, 3)
         return Frame(rgb, depth, ids, normals)
+
+    def render_tensor(self, source, cameras, *, transforms=None, rgb_only=False):
+        """Render a Scene or WorldBatch directly to independent PyTorch CUDA tensors."""
+        if self._cuda is None:
+            raise RuntimeError("Create Renderer with device='cuda' for tensor output")
+        full = not rgb_only
+        for total, start, stop, uniforms, rows, first in self._inputs(source, cameras, transforms):
+            if start == 0:
+                output = self._cuda.allocate(total, full)
+            self._gpu.render(uniforms, rows, full, first, True)
+            self._cuda.copy(output, start, stop, full)
+        return output
 
     def render_worlds(self, worlds, cameras, *, transforms=None, rgb_only=False):
         """Capture independent worlds with one shared camera or one per world."""

@@ -9,7 +9,7 @@
 
 These clips replay [RoboPhysics](https://github.com/RoboGoGoGo/RoboPhysics) poses at half speed with an orbiting camera. The renderer adds the cabinet, hardware and material finishes. The physics model uses a simple panel and a spherical probe. The pull is decorative, so it has no grasp or latch behavior.
 
-[Install](#install) · [Python example](#render-a-scene) · [Camera outputs](#camera-outputs) · [Batched cameras](#batched-cameras) · [Independent worlds](#independent-worlds) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
+[Install](#install) · [Python example](#render-a-scene) · [Camera outputs](#camera-outputs) · [Batched cameras](#batched-cameras) · [Independent worlds](#independent-worlds) · [CUDA tensors](#cuda-tensors) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
 
 ## Install
 
@@ -154,6 +154,37 @@ A single `Camera` broadcasts across worlds. Pass `rgb_only=True` for just the co
 
 Run `python examples/worlds.py --worlds 256` to benchmark a moving ball per stage, including pose upload and RGB readback. Add `--quality studio` for shadows or `--all` for all sensor channels.
 
+## CUDA tensors
+
+On Linux with an NVIDIA Vulkan driver and a CUDA-enabled PyTorch installation, use `device="cuda"` to enable tensor capture. The base package has no PyTorch dependency. The renderer checks that Vulkan and the current CUDA device refer to the same physical GPU. A mismatch raises an error.
+
+```python
+import numpy as np
+import robographics as rg
+from robographics.demo import demo
+
+rig, motion = demo("workbench")
+renderer = rg.Renderer(320, 240, quality="training", device="cuda")
+worlds = renderer.prepare_worlds([rig.scene] * 256)
+camera = renderer.prepare_cameras([rig.camera])
+
+# Pick a different recorded state for each world.
+template = renderer.prepare_worlds([rig.scene])
+
+poses = []
+for step in range(len(motion.frames)):
+    motion.apply(rig, step)
+    poses.append(template.transforms())
+states = np.stack(poses)[np.arange(len(worlds)) % len(poses)]
+obs = renderer.render_tensor(worlds, camera, transforms=states.reshape(-1, 4, 4))
+print(obs.rgb.device, obs.rgb.shape)  # cuda:0, (256, 240, 320, 3)
+policy_input = obs.rgb.permute(0, 3, 1, 2).float() / 255
+```
+
+Use `rgb_only=True` to return a single RGB tensor. A single `Scene` with a list of cameras works too. Tensor fields have the same shapes, units and dtypes as batched NumPy output. To pass a result to another DLPack consumer, use the PyTorch tensor directly.
+
+Vulkan writes an exportable, device-local buffer. The renderer waits for completion, copies pixels on the GPU into PyTorch-owned storage and unpacks channels on the current CUDA stream. Results survive later captures. This synchronous path avoids host pixel readback. Poses still come from the CPU. Use one renderer per thread and keep capture outside CUDA graphs.
+
 ## Use RoboPhysics
 
 Install the simulator separately to regenerate motion or supply controls from its viewer.
@@ -236,6 +267,27 @@ python examples/multiview.py --views 256
 python examples/multiview.py --views 32 --width 320 --height 240
 ```
 
+### Independent worlds on CUDA
+
+Measured on one RTX A6000 with Vulkan, Linux, Python 3.12 and PyTorch 2.7.1 with CUDA 12.6. Each row covers 256 worlds at 320 × 240, with three warm-ups and 20 timed steps. Timings include CPU pose updates, rendering, device copies, tensor unpacking and CUDA synchronization. They exclude simulation, initialization and policy inference. Workbench worlds share static geometry and use staggered poses from the same 51-sample recording. Rates count observations, with one per world per step.
+
+| Scene | Quality | Output | Observations/s | Median / p95 per 256 |
+| --- | --- | --- | ---: | ---: |
+| Ball and stage | Training | RGB | 39,497 | 6.46 / 6.59 ms |
+| Ball and stage | Training | All | 13,680 | 18.18 / 24.41 ms |
+| Ball and stage | Studio | RGB | 22,925 | 10.92 / 12.22 ms |
+| Workbench | Training | RGB | 10,511 | 24.38 / 24.85 ms |
+| Workbench | Training | All | 7,744 | 32.61 / 34.89 ms |
+| Workbench | Studio | RGB | 7,832 | 32.42 / 33.48 ms |
+| Workbench | Studio | All | 6,162 | 41.38 / 42.75 ms |
+
+```sh
+python examples/worlds.py --cuda
+python examples/worlds.py --cuda --scene workbench
+python examples/worlds.py --cuda --scene workbench --all
+python examples/worlds.py --cuda --scene workbench --quality studio
+```
+
 ## Development
 
 From the checkout with a recent Rust toolchain and Python virtual environment, run the local checks below. The renderer tests need a graphics adapter. The window test uses SDL's dummy display. Physics comparisons run when RoboPhysics is installed.
@@ -253,4 +305,4 @@ maturin build --release --locked
 
 ### Current limits
 
-Each renderer has a fixed resolution. Independent worlds use one camera each per call. The renderer supports pinhole cameras, rigid meshes and opaque materials. It returns arrays in host memory. Direct CUDA tensor sharing, general CAD import, transparent surfaces and browser delivery remain future work. Camera outputs are synthetic and have not been calibrated against real hardware.
+Each renderer has a fixed resolution. Independent worlds use one camera each per call. The renderer supports pinhole cameras, rigid meshes and opaque materials. NumPy output uses host memory and optional CUDA output requires Linux and a compatible NVIDIA driver. General CAD import, transparent surfaces and browser delivery remain future work. Camera outputs are synthetic and have not been calibrated against real hardware.

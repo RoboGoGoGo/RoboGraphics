@@ -1,5 +1,7 @@
 //! Persistent headless renderer. Positions and normals are local to each mesh.
 //! Instances carry rigid transforms, reflectance, surface parameters and object IDs.
+#[cfg(target_os = "linux")]
+mod interop;
 mod targets;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -58,6 +60,8 @@ struct Engine {
     #[pyo3(get)]
     max_batch_size: u32,
     model: Option<Model>,
+    #[cfg(target_os = "linux")]
+    exchange: Option<interop::Exchange>,
 }
 
 fn pipeline(device: &g::Device, code: &g::ShaderModule, shadow: bool) -> g::RenderPipeline {
@@ -176,7 +180,13 @@ impl Engine {
 #[pymethods]
 impl Engine {
     #[new]
-    fn new(width: u32, height: u32, shadow_size: u32, training: bool) -> PyResult<Self> {
+    fn new(
+        width: u32,
+        height: u32,
+        shadow_size: u32,
+        training: bool,
+        cuda: bool,
+    ) -> PyResult<Self> {
         if width == 0
             || height == 0
             || width > 4096
@@ -201,9 +211,19 @@ impl Engine {
             )
         })?;
         let info = adapter.get_info();
-        let (device, queue) =
+        let (device, queue) = if cuda {
+            #[cfg(target_os = "linux")]
+            {
+                interop::open(&adapter)?
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                return Err(PyRuntimeError::new_err("CUDA interop requires Linux"));
+            }
+        } else {
             pollster::block_on(adapter.request_device(&g::DeviceDescriptor::default(), None))
-                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+        };
         device.push_error_scope(g::ErrorFilter::Validation);
         let code = device.create_shader_module(g::include_wgsl!("render.wgsl"));
         let shadow = pipeline(&device, &code, true);
@@ -253,7 +273,19 @@ impl Engine {
             min_filter: g::FilterMode::Linear,
             ..Default::default()
         });
+        #[cfg(target_os = "linux")]
+        let exchange = if cuda {
+            let size = u64::from(width)
+                * u64::from(height)
+                * u64::from(targets::limit(width, height))
+                * 16;
+            Some(interop::Exchange::new(&device, size)?)
+        } else {
+            None
+        };
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            exchange,
             adapter: format!("{} ({:?})", info.name, info.backend),
             device,
             queue,
@@ -272,6 +304,14 @@ impl Engine {
             profile: false,
             stages_ms: None,
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn export_cuda(&self) -> PyResult<(i32, u64, Vec<u8>)> {
+        self.exchange
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("CUDA not enabled"))?
+            .export()
     }
 
     /// Mesh ranges are shared across worlds. Each world has its own ordered draws.
@@ -349,6 +389,7 @@ impl Engine {
         instances: &[u8],
         all: bool,
         first: usize,
+        tensor: bool,
     ) -> PyResult<Planes<'py>> {
         let count = camera.len() / UNIFORM_STRIDE as usize;
         if count == 0
@@ -436,6 +477,20 @@ impl Engine {
         }
         let rendered = Instant::now();
         let planes = if all { 4 } else { 1 };
+        if tensor {
+            #[cfg(target_os = "linux")]
+            if let Some(exchange) = self.exchange.as_mut() {
+                exchange.copy(&mut cmd, &self.targets, count as u32, planes);
+                self.queue.submit([cmd.finish()]);
+                let device = &self.device;
+                py.allow_threads(move || {
+                    device.poll(g::Maintain::Wait);
+                });
+                let empty = PyBytes::new(py, &[]);
+                return Ok((empty.clone(), empty.clone(), empty));
+            }
+            return Err(PyRuntimeError::new_err("CUDA not enabled"));
+        }
         let plane = self.targets.copy(&mut cmd, count as u32, planes);
         self.queue.submit([cmd.finish()]);
         let slice = self.targets.staging.slice(..plane * planes as u64);

@@ -5,6 +5,7 @@ from time import perf_counter
 
 import numpy as np
 import robographics as rg
+from robographics.demo import demo
 
 
 def build(count):
@@ -29,20 +30,47 @@ def main():
     p.add_argument("--steps", type=int, default=20)
     p.add_argument("--quality", choices=["training", "studio"], default="training")
     p.add_argument("--all", action="store_true", help="Include depth, IDs and normals")
+    p.add_argument("--cuda", action="store_true", help="Return PyTorch CUDA tensors")
+    p.add_argument("--scene", choices=("ball", "workbench"), default="ball")
     args = p.parse_args()
     if min(args.steps, args.worlds) < 1:
         p.error("World and step counts must be positive")
-    renderer = rg.Renderer(args.width, args.height, quality=args.quality, shadow_size=256)
-    scenes, camera = build(args.worlds)
+    renderer = rg.Renderer(
+        args.width,
+        args.height,
+        quality=args.quality,
+        shadow_size=256,
+        device="cuda" if args.cuda else "auto",
+    )
+    if args.cuda:
+        import torch
+    capture = renderer.render_tensor if args.cuda else renderer.render_worlds
+    if args.scene == "workbench":
+        rig, motion = demo("workbench")
+        template = renderer.prepare_worlds([rig.scene])
+        poses_by_step = []
+        for i in range(len(motion.frames)):
+            motion.apply(rig, i)
+            poses_by_step.append(template.transforms())
+        poses_by_step = np.stack(poses_by_step)
+        scenes, camera = [rig.scene] * args.worlds, rig.camera
+    else:
+        scenes, camera = build(args.worlds)
     bank = renderer.prepare_cameras([camera])
     worlds = renderer.prepare_worlds(scenes)
     poses = worlds.transforms()
     phase = np.arange(args.worlds) * 2 * np.pi / args.worlds
+    offsets = np.arange(args.worlds)
     durations = []
     for step in range(args.steps + 3):
         t = perf_counter()
-        poses[::2, 0, 3] = 0.14 * np.sin(phase + step * 0.1)
-        renderer.render_worlds(worlds, bank, transforms=poses, rgb_only=not args.all)
+        if args.scene == "workbench":
+            poses = poses_by_step[(offsets + step) % len(poses_by_step)].reshape(-1, 4, 4)
+        else:
+            poses[::2, 0, 3] = 0.14 * np.sin(phase + step * 0.1)
+        capture(worlds, bank, transforms=poses, rgb_only=not args.all)
+        if args.cuda:
+            torch.cuda.current_stream().synchronize()
         durations.append(perf_counter() - t)
     timed = np.array(durations[3:])
     print(renderer.adapter, vars(args))
