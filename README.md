@@ -1,1 +1,173 @@
 # RoboGraphics
+
+**Render robot experiments in Python with synchronized color, depth, instance IDs and surface normals.** RoboGraphics uses a Rust renderer, wgpu and WGSL shaders. Run without a display, orbit an experiment in a desktop window, or supply your own meshes and rigid transforms.
+
+| [Cabinet door · MP4](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/door.mp4) | [Parallel gripper · MP4](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/gripper.mp4) |
+| --- | --- |
+| [![A rotary probe pushes open a framed oak cabinet door](docs/door.webp)](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/door.mp4) | [![Geared jaws close around an orange ball on a metal guide](docs/gripper.webp)](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/gripper.mp4) |
+| A spring-loaded panel follows its hinge. The orange probe pushes from inside. | Opposing pads move along the guide. The ball remains a free body in the simulation. |
+
+These clips replay [RoboPhysics](https://github.com/RoboGoGoGo/RoboPhysics) poses at half speed with an orbiting camera. The renderer adds the cabinet, hardware and material finishes. The physics model uses a simple panel and a spherical probe. The pull is decorative, so it has no grasp or latch behavior.
+
+[Install](#install) · [Python example](#render-a-scene) · [Camera outputs](#camera-outputs) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
+
+## Install
+
+The project builds from source. Use Python 3.10 or newer, a recent stable Rust toolchain with Cargo, a native linker and a working graphics driver. On Linux the Vulkan loader and a compatible Vulkan driver must be visible to the process. The tested platform is Linux x86-64 with NVIDIA Vulkan.
+
+```sh
+git clone https://github.com/RoboGoGoGo/RoboGraphics.git
+cd RoboGraphics
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install '.[demo,viewer]'
+```
+
+The base install (`python -m pip install .`) uses NumPy and builds the native extension with maturin. Add `demo` for PNG output with Pillow or `viewer` for an SDL window through pygame-ce. Two small pose recordings ship in the wheel, so the examples work independently of the simulator.
+
+### Try the interactive viewer
+
+```sh
+python -m robographics door
+python -m robographics gripper
+```
+
+Drag to orbit, scroll to zoom and press **Tab** to cycle through the four channels. **Space** pauses playback, **←** and **→** step through samples, **R** resets the camera and timeline, and **Esc** closes the window.
+
+### Run without a display
+
+Use fresh output paths. A GPU driver is still required. The NPZ command needs only the base install.
+
+```sh
+python -m robographics door --frame 24 --output cabinet.png
+python -m robographics gripper --frame 20 --output sensors.npz
+```
+
+```python
+import numpy as np
+
+with np.load("sensors.npz", allow_pickle=False) as frame:
+    ball = frame["instance"] == 3
+    print("Nearest visible ball surface in metres", frame["depth"][ball].min())
+```
+
+## Render a scene
+
+Each mesh contains positions and normals in local coordinates. Poses are 4 × 4 rigid transforms in metres, with the translation in the last column. World Z points up by default.
+
+```python
+import robographics as rg
+
+scene = rg.Scene(light=rg.Light(target=(0, 0, 0.05), radius=0.45))
+scene.add(rg.box((0.7, 0.6, 0.04), bevel=0.003),
+          rg.Material((163, 116, 77), finish="oak_cross"),
+          rg.pose((0, 0, -0.02)), instance=1)
+part = rg.sphere(0.055)
+ball = scene.add(part, rg.Material((222, 102, 31), roughness=0.28),
+                 rg.pose((0, 0, 0.055)), instance=2)
+camera = rg.Camera((0.3, -0.4, 0.22), (0, 0, 0.04), fovy=36)
+renderer = rg.Renderer(640, 480)
+frame = renderer.render(scene, camera)
+print(renderer.adapter, frame.rgb.shape, frame.depth.shape)
+
+ball[0, 3] += 0.04
+rgb = renderer.rgb(scene, camera)
+```
+
+Reuse the renderer, scene and meshes. Repeated references to one `Mesh` share a draw call. Moving a part updates its transform while geometry stays resident. Adding a part or switching scenes rebuilds the geometry buffers. Use `rgb()` when only color needs to cross into Python.
+
+- `box(size, bevel)` takes full dimensions. `cylinder(radius, length, bevel)` runs along local Z. `sphere(radius)` is centered on the origin.
+- `Mesh(vertices, faces, normals=None)` accepts N × 3 positions, M × 3 triangle indices and optional per-vertex normals. Omitting normals gives flat shading.
+- `Material` takes sRGB values in 0–255, roughness in 0.05–1 and metallic fraction in 0–1. Finishes include `plain`, `oak`, `oak_cross`, `brushed` and `stone`.
+- The shaders use a GGX lighting model, procedural studio reflections, tone mapping and a filtered directional shadow map. Set the light target and radius to cover the interaction area.
+
+## Camera outputs
+
+![Same gripper exposure shown as RGB, axial depth, object IDs and world-space normals](docs/channels.jpg)
+
+`Renderer.render` returns four read-only NumPy arrays from the same camera pass. The panel above uses display colors for depth, labels and normals.
+
+| Field | Shape and dtype | Meaning |
+| --- | --- | --- |
+| `rgb` | H × W × 3 · uint8 | Tone-mapped RGB |
+| `depth` | H × W · float32 | Optical-axis distance in metres |
+| `instance` | H × W · uint32 | User-assigned ID, 1 through 16,777,215 |
+| `normal` | H × W × 3 · float32 | Camera-facing world-space shading normal, quantized to 8 bits per component |
+
+All channels are zero on background pixels. Rows start at the top. `fovy` is the vertical field of view in degrees. `near` and `far` use metres. Depth and IDs cover rendered surfaces, including decorative geometry. They do not guarantee physical contact. In the gripper model IDs 1 and 2 denote the jaws, 3 the ball and 4 the stage.
+
+## Use RoboPhysics
+
+Install the simulator separately to regenerate motion or supply controls from its viewer.
+
+```sh
+python -m pip install "git+https://github.com/RoboGoGoGo/RoboPhysics.git@9819a9eb9e9be878c2f99042e6eaf8ae0605a5cd"
+python -m robographics door --simulate --frame 16 --output fresh.npz
+```
+
+Use `--actions actions.json` for a saved sequence of control vectors from the matching door or gripper task. A fresh simulation runs before playback. Importing RoboPhysics alone loads no RoboGraphics resources.
+
+```python
+from robographics.demo import demo
+from robographics import Renderer
+
+rig, motion = demo("gripper", actions=[[4.0]] * 10)
+renderer = Renderer(320, 240)
+for step in range(len(motion.frames)):
+    motion.apply(rig, step)
+    frame = renderer.render(rig.scene, rig.camera)
+    print(step / motion.hz, frame.instance.max())
+```
+
+The detailed models bind to names in the two stock tasks. For other tasks, start with the actual collision surfaces. Each pose in the recording moves its associated mesh.
+
+```python
+from robophysics.viewer import record
+from robographics import Camera, Renderer
+from robographics.motion import Motion, collision_rig
+
+run = record("push", [[2.0]] * 12)
+rig = collision_rig(run, Camera((0.15, -0.52, 0.2), (0.15, 0, 0.025)))
+Motion.from_record(run).apply(rig, 12)
+frame = Renderer(320, 240).render(rig.scene, rig.camera)
+```
+
+## Performance
+
+Measured on one NVIDIA RTX A6000 with Vulkan, Linux x86-64, Python 3.12 and a release build. Each row uses 100 timed frames after 10 warm-up frames per mode. The benchmark updates poses, submits both render passes and waits for readback into NumPy. It excludes initialization, physics stepping, window presentation and video encoding.
+
+| Scene | Resolution | RGB frames/s | All four channels, frames/s | All channels median / p95 |
+| --- | --- | ---: | ---: | ---: |
+| Cabinet | 160 × 120 | 4,088 | 3,316 | 0.30 / 0.32 ms |
+| Cabinet | 1280 × 720 | 1,070 | 247 | 4.05 / 4.58 ms |
+| Cabinet | 1920 × 1080 | 484 | 126 | 7.94 / 8.25 ms |
+| Gripper | 1920 × 1080 | 477 | 125 | 7.95 / 8.24 ms |
+
+These are single-camera throughputs for small scenes. The recorded motion advances at 25 Hz. Actual performance depends on the scene, hardware, driver and memory traffic.
+
+```sh
+python examples/benchmark.py door --width 1920 --height 1080
+python examples/benchmark.py gripper --width 1920 --height 1080
+python examples/benchmark.py door --width 1920 --height 1080 --profile
+```
+
+The [profiler](examples/benchmark.py) inserts an extra synchronization point to isolate readback. In a separate 1080p cabinet run with all channels, median wall times were 0.57 ms to submit and finish rendering, 2.08 ms to copy and map the buffers, and 5.28 ms to pack the host arrays. These timings include driver and CPU work. They are not GPU hardware timestamps.
+
+## Development
+
+From the checkout with a recent Rust toolchain and Python virtual environment, run the local checks below. The renderer tests need a graphics adapter. The window test uses SDL's dummy display. Physics comparisons run when RoboPhysics is installed.
+
+```sh
+python -m pip install maturin '.[test,viewer,media]'
+maturin develop --release
+cargo fmt --check
+cargo clippy --release -- -D warnings
+python -m pytest -q
+maturin build --release --locked
+```
+
+[Regenerate the pose recordings](examples/record.py) with `python examples/record.py` and RoboPhysics installed. [Rebuild the gallery](examples/gallery.py) with `python examples/gallery.py`. Use `maturin develop --release` after native changes.
+
+### Current limits
+
+This first version uses one pinhole camera per render call, rigid meshes and opaque materials. It returns arrays in host memory. Concurrent batched cameras, direct CUDA tensor sharing, general CAD import, transparent surfaces and browser delivery remain future work. Camera outputs are synthetic and have not been calibrated against real hardware.

@@ -1,0 +1,17 @@
+[package]
+name = "robographics"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pollster = "0.4"
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py310"] }
+wgpu = "24.0"
+
+[profile.release]
+opt-level = 2

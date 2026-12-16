@@ -1,0 +1,483 @@
+//! Persistent headless renderer. Positions and normals are local to each mesh.
+//! Instances carry rigid transforms, reflectance, surface parameters and object IDs.
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::PyBytes;
+use std::sync::mpsc;
+use std::time::Instant;
+use wgpu::{self as g, util::DeviceExt};
+
+const ATTR: [g::VertexAttribute; 2] = g::vertex_attr_array![0=>Float32x3,1=>Float32x3];
+const INST: [g::VertexAttribute; 6] = g::vertex_attr_array![
+  2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4];
+const OUTPUTS: [g::TextureFormat; 4] = [
+    g::TextureFormat::Rgba8Unorm,
+    g::TextureFormat::R32Float,
+    g::TextureFormat::R32Uint,
+    g::TextureFormat::Rgba8Unorm,
+];
+const DEPTH: g::TextureFormat = g::TextureFormat::Depth32Float;
+
+type Planes<'py> = (
+    Bound<'py, PyBytes>,
+    Bound<'py, PyBytes>,
+    Bound<'py, PyBytes>,
+);
+
+struct Model {
+    vertices: g::Buffer,
+    instances: g::Buffer,
+    draws: Vec<(std::ops::Range<u32>, std::ops::Range<u32>)>,
+    size: usize,
+}
+
+#[pyclass]
+struct Engine {
+    #[pyo3(get)]
+    adapter: String,
+    #[pyo3(get, set)]
+    profile: bool,
+    #[pyo3(get)]
+    stages_ms: Option<(f64, f64, f64)>,
+    device: g::Device,
+    queue: g::Queue,
+    camera: g::Buffer,
+    shadow: g::RenderPipeline,
+    color: g::RenderPipeline,
+    shadow_bind: g::BindGroup,
+    color_bind: g::BindGroup,
+    light_depth: g::TextureView,
+    depth: g::TextureView,
+    targets: [g::Texture; 4],
+    views: [g::TextureView; 4],
+    staging: g::Buffer,
+    pitch: u32,
+    extent: g::Extent3d,
+    model: Option<Model>,
+}
+
+fn pipeline(device: &g::Device, code: &g::ShaderModule, shadow: bool) -> g::RenderPipeline {
+    let targets = OUTPUTS.map(|format| {
+        Some(g::ColorTargetState {
+            format,
+            blend: None,
+            write_mask: g::ColorWrites::ALL,
+        })
+    });
+    device.create_render_pipeline(&g::RenderPipelineDescriptor {
+        label: Some(if shadow { "shadow map" } else { "camera" }),
+        layout: None,
+        vertex: g::VertexState {
+            module: code,
+            entry_point: Some(if shadow { "light_vertex" } else { "vertex" }),
+            buffers: &[
+                g::VertexBufferLayout {
+                    array_stride: 24,
+                    step_mode: g::VertexStepMode::Vertex,
+                    attributes: &ATTR,
+                },
+                g::VertexBufferLayout {
+                    array_stride: 96,
+                    step_mode: g::VertexStepMode::Instance,
+                    attributes: &INST,
+                },
+            ],
+            compilation_options: Default::default(),
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(g::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: true,
+            depth_compare: g::CompareFunction::Less,
+            stencil: Default::default(),
+            bias: if shadow {
+                g::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 1.5,
+                    clamp: 0.0,
+                }
+            } else {
+                Default::default()
+            },
+        }),
+        multisample: Default::default(),
+        fragment: if shadow {
+            None
+        } else {
+            Some(g::FragmentState {
+                module: code,
+                entry_point: Some("fragment"),
+                targets: &targets,
+                compilation_options: Default::default(),
+            })
+        },
+        multiview: None,
+        cache: None,
+    })
+}
+
+#[pymethods]
+impl Engine {
+    #[new]
+    fn new(width: u32, height: u32, shadow_size: u32) -> PyResult<Self> {
+        if width == 0
+            || height == 0
+            || width > 4096
+            || height > 4096
+            || !(64..=4096).contains(&shadow_size)
+        {
+            return Err(PyValueError::new_err(
+                "Expected dimensions in 1..4096 and shadow size in 64..4096",
+            ));
+        }
+        let instance = g::Instance::new(&g::InstanceDescriptor {
+            backends: g::Backends::PRIMARY,
+            ..Default::default()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&g::RequestAdapterOptions {
+            power_preference: g::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .ok_or_else(|| {
+            PyRuntimeError::new_err(
+                "No graphics adapter found. Check Vulkan, Metal or DX12 drivers.",
+            )
+        })?;
+        let info = adapter.get_info();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&g::DeviceDescriptor::default(), None))
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        device.push_error_scope(g::ErrorFilter::Validation);
+        let code = device.create_shader_module(g::include_wgsl!("render.wgsl"));
+        let shadow = pipeline(&device, &code, true);
+        let color = pipeline(&device, &code, false);
+        if let Some(err) = pollster::block_on(device.pop_error_scope()) {
+            return Err(PyRuntimeError::new_err(err.to_string()));
+        }
+        let camera = device.create_buffer(&g::BufferDescriptor {
+            label: Some("camera and light"),
+            size: 176,
+            usage: g::BufferUsages::UNIFORM | g::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let extent = g::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let surface = |size, format, usage| {
+            device.create_texture(&g::TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: g::TextureDimension::D2,
+                format,
+                usage: g::TextureUsages::RENDER_ATTACHMENT | usage,
+                view_formats: &[],
+            })
+        };
+        let light_depth = surface(
+            g::Extent3d {
+                width: shadow_size,
+                height: shadow_size,
+                ..extent
+            },
+            DEPTH,
+            g::TextureUsages::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
+        let depth =
+            surface(extent, DEPTH, g::TextureUsages::empty()).create_view(&Default::default());
+        let targets = OUTPUTS.map(|format| surface(extent, format, g::TextureUsages::COPY_SRC));
+        let views = targets
+            .each_ref()
+            .map(|t| t.create_view(&Default::default()));
+        let sampler = device.create_sampler(&g::SamplerDescriptor {
+            compare: Some(g::CompareFunction::LessEqual),
+            mag_filter: g::FilterMode::Linear,
+            min_filter: g::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bindings = [
+            g::BindGroupEntry {
+                binding: 0,
+                resource: camera.as_entire_binding(),
+            },
+            g::BindGroupEntry {
+                binding: 1,
+                resource: g::BindingResource::TextureView(&light_depth),
+            },
+            g::BindGroupEntry {
+                binding: 2,
+                resource: g::BindingResource::Sampler(&sampler),
+            },
+        ];
+        let bind = |pipeline: &g::RenderPipeline, n| {
+            device.create_bind_group(&g::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &bindings[..n],
+            })
+        };
+        let shadow_bind = bind(&shadow, 1);
+        let color_bind = bind(&color, 3);
+        let pitch = (width * 4).next_multiple_of(g::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let staging = device.create_buffer(&g::BufferDescriptor {
+            label: Some("camera readback"),
+            size: u64::from(pitch) * u64::from(height) * 4,
+            usage: g::BufferUsages::MAP_READ | g::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Ok(Self {
+            adapter: format!("{} ({:?})", info.name, info.backend),
+            device,
+            queue,
+            camera,
+            shadow,
+            color,
+            shadow_bind,
+            color_bind,
+            light_depth,
+            depth,
+            targets,
+            views,
+            staging,
+            pitch,
+            extent,
+            model: None,
+            profile: false,
+            stages_ms: None,
+        })
+    }
+
+    /// One contiguous vertex range and one instance range per mesh.
+    fn upload(&mut self, vertices: &[u8], counts: Vec<(u32, u32)>) -> PyResult<()> {
+        let mut draws = Vec::new();
+        let (mut v, mut i) = (0u32, 0u32);
+        let invalid = || PyValueError::new_err("Invalid mesh or instance counts");
+        for (n, m) in counts {
+            if n == 0 || n % 3 != 0 || m == 0 {
+                return Err(invalid());
+            }
+            let end = v.checked_add(n).ok_or_else(invalid)?;
+            let last = i.checked_add(m).ok_or_else(invalid)?;
+            draws.push((v..end, i..last));
+            v = end;
+            i = last;
+        }
+        let size = u64::from(i) * 96;
+        let limit = self.device.limits().max_buffer_size;
+        if v == 0
+            || u64::from(v) * 24 != vertices.len() as u64
+            || size > limit
+            || vertices.len() as u64 > limit
+        {
+            return Err(invalid());
+        }
+        let vertices = self
+            .device
+            .create_buffer_init(&g::util::BufferInitDescriptor {
+                label: Some("static meshes"),
+                contents: vertices,
+                usage: g::BufferUsages::VERTEX,
+            });
+        let instances = self.device.create_buffer(&g::BufferDescriptor {
+            label: Some("instance data"),
+            size,
+            usage: g::BufferUsages::VERTEX | g::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.model = Some(Model {
+            vertices,
+            instances,
+            draws,
+            size: size as usize,
+        });
+        Ok(())
+    }
+
+    fn render<'py>(
+        &mut self,
+        py: Python<'py>,
+        camera: &[u8],
+        instances: &[u8],
+        all: bool,
+    ) -> PyResult<Planes<'py>> {
+        let model = self
+            .model
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("Upload a scene first"))?;
+        if camera.len() != 176 || instances.len() != model.size {
+            return Err(PyValueError::new_err(
+                "Unexpected camera or instance buffer size",
+            ));
+        }
+        let start = Instant::now();
+        self.queue.write_buffer(&self.camera, 0, camera);
+        self.queue.write_buffer(&model.instances, 0, instances);
+        let mut cmd = self.device.create_command_encoder(&Default::default());
+        let targets = self.views.each_ref().map(|view| {
+            Some(g::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: g::Operations {
+                    load: g::LoadOp::Clear(g::Color::TRANSPARENT),
+                    store: g::StoreOp::Store,
+                },
+            })
+        });
+        for shadow in [true, false] {
+            let mut pass = cmd.begin_render_pass(&g::RenderPassDescriptor {
+                label: None,
+                color_attachments: if shadow { &[] } else { &targets },
+                depth_stencil_attachment: Some(g::RenderPassDepthStencilAttachment {
+                    view: if shadow {
+                        &self.light_depth
+                    } else {
+                        &self.depth
+                    },
+                    depth_ops: Some(g::Operations {
+                        load: g::LoadOp::Clear(1.0),
+                        store: g::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(if shadow { &self.shadow } else { &self.color });
+            pass.set_bind_group(
+                0,
+                if shadow {
+                    &self.shadow_bind
+                } else {
+                    &self.color_bind
+                },
+                &[],
+            );
+            pass.set_vertex_buffer(0, model.vertices.slice(..));
+            pass.set_vertex_buffer(1, model.instances.slice(..));
+            for (vertices, instances) in &model.draws {
+                pass.draw(vertices.clone(), instances.clone())
+            }
+        }
+        // Profiling only: a fence separates drawing from the copy to host memory.
+        // Production renders submit both passes and the copy together.
+        if self.profile {
+            self.queue.submit([cmd.finish()]);
+            self.device.poll(g::Maintain::Wait);
+            cmd = self.device.create_command_encoder(&Default::default());
+        }
+        let rendered = Instant::now();
+        let planes = if all { 4 } else { 1 };
+        let plane = u64::from(self.pitch) * u64::from(self.extent.height);
+        for (i, texture) in self.targets.iter().take(planes).enumerate() {
+            cmd.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                g::TexelCopyBufferInfo {
+                    buffer: &self.staging,
+                    layout: g::TexelCopyBufferLayout {
+                        offset: i as u64 * plane,
+                        bytes_per_row: Some(self.pitch),
+                        rows_per_image: None,
+                    },
+                },
+                self.extent,
+            );
+        }
+        self.queue.submit([cmd.finish()]);
+        let slice = self.staging.slice(..plane * planes as u64);
+        let (send, recv) = mpsc::channel();
+        slice.map_async(g::MapMode::Read, move |result| {
+            let _ = send.send(result);
+        });
+        let device = &self.device;
+        py.allow_threads(move || {
+            device.poll(g::Maintain::Wait);
+            recv.recv()
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+        })?;
+        let mapped = Instant::now();
+        // Keep RGB, scalar planes and normals in separate allocations. Consumers
+        // retaining just RGB will not retain 20 extra bytes per pixel.
+        let data = slice.get_mapped_range();
+        let pitch = self.pitch as usize;
+        let width = self.extent.width as usize;
+        let pixels = width * self.extent.height as usize;
+        let plane = plane as usize;
+        let result = (|| -> PyResult<Planes<'py>> {
+            let color = PyBytes::new_with(py, 3 * pixels, |rgb| {
+                for (src, dst) in data[..plane]
+                    .chunks_exact(pitch)
+                    .zip(rgb.chunks_exact_mut(3 * width))
+                {
+                    for (rgba, pixel) in src
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst.as_chunks_mut::<3>().0.iter_mut())
+                    {
+                        pixel.copy_from_slice(&rgba[..3]);
+                    }
+                }
+                Ok(())
+            })?;
+            if !all {
+                return Ok((color, PyBytes::new(py, &[]), PyBytes::new(py, &[])));
+            }
+            let scalar = if pitch == width * 4 {
+                PyBytes::new(py, &data[plane..3 * plane])
+            } else {
+                PyBytes::new_with(py, 8 * pixels, |measurements| {
+                    for (src, dst) in data[plane..3 * plane]
+                        .chunks_exact(pitch)
+                        .zip(measurements.chunks_exact_mut(4 * width))
+                    {
+                        dst.copy_from_slice(&src[..4 * width]);
+                    }
+                    Ok(())
+                })?
+            };
+            let normals = PyBytes::new_with(py, 12 * pixels, |normals| {
+                for (src, dst) in data[3 * plane..]
+                    .chunks_exact(pitch)
+                    .zip(normals.chunks_exact_mut(12 * width))
+                {
+                    for (rgba, pixel) in src
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst.as_chunks_mut::<12>().0.iter_mut())
+                    {
+                        // Background has zero alpha, occupied pixels have alpha 255.
+                        for (value, axis) in rgba[..3]
+                            .iter()
+                            .zip(pixel.as_chunks_mut::<4>().0.iter_mut())
+                        {
+                            let n = (2.0 * f32::from(*value) - f32::from(rgba[3])) * (1.0 / 255.0);
+                            axis.copy_from_slice(&n.to_le_bytes());
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+            Ok((color, scalar, normals))
+        })();
+        drop(data);
+        self.staging.unmap();
+        self.stages_ms = self.profile.then(|| {
+            (
+                (rendered - start).as_secs_f64() * 1e3,
+                (mapped - rendered).as_secs_f64() * 1e3,
+                mapped.elapsed().as_secs_f64() * 1e3,
+            )
+        });
+        result
+    }
+}
+
+#[pymodule]
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<Engine>()
+}
