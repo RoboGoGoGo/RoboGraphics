@@ -46,8 +46,7 @@ def test_streaming_and_limits():
     assert r.max_batch_size == 256
     with pytest.raises(ValueError):
         r.render_batch(rig.scene, [])
-    with pytest.raises(ValueError):
-        r.rgb_batch(rig.scene, [cam] * 257)
+    assert r.rgb_batch(rig.scene, [cam] * 257).shape == (257, 48, 64, 3)
     with pytest.raises(ValueError):
         r.render_batch(rig.scene, rg.CameraBatch(128, 96, [cam]))
     with pytest.raises(TypeError):

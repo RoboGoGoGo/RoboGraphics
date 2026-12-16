@@ -26,11 +26,13 @@ type Planes<'py> = (
     Bound<'py, PyBytes>,
 );
 
+type Draw = (std::ops::Range<u32>, std::ops::Range<u32>);
+
 struct Model {
     vertices: g::Buffer,
     instances: g::Buffer,
-    draws: Vec<(std::ops::Range<u32>, std::ops::Range<u32>)>,
-    size: usize,
+    draws: Vec<Vec<Draw>>,
+    offsets: Vec<usize>,
 }
 
 #[pyclass]
@@ -46,7 +48,8 @@ struct Engine {
     camera: g::Buffer,
     shadow: g::RenderPipeline,
     color: g::RenderPipeline,
-    shadow_bind: g::BindGroup,
+    shadow_bind: Vec<g::BindGroup>,
+    training: bool,
     color_bind: Vec<g::BindGroup>,
     sampler: g::Sampler,
     light_depth: g::TextureView,
@@ -144,6 +147,12 @@ impl Engine {
         }
         let layout = self.color.get_bind_group_layout(0);
         for layer in self.color_bind.len() as u32..count {
+            self.shadow_bind
+                .push(self.device.create_bind_group(&g::BindGroupDescriptor {
+                    label: Some("world shadow"),
+                    layout: &self.shadow.get_bind_group_layout(0),
+                    entries: &[camera_binding(&self.camera, layer)],
+                }));
             self.color_bind
                 .push(self.device.create_bind_group(&g::BindGroupDescriptor {
                     label: Some("camera"),
@@ -167,7 +176,7 @@ impl Engine {
 #[pymethods]
 impl Engine {
     #[new]
-    fn new(width: u32, height: u32, shadow_size: u32) -> PyResult<Self> {
+    fn new(width: u32, height: u32, shadow_size: u32, training: bool) -> PyResult<Self> {
         if width == 0
             || height == 0
             || width > 4096
@@ -244,11 +253,6 @@ impl Engine {
             min_filter: g::FilterMode::Linear,
             ..Default::default()
         });
-        let shadow_bind = device.create_bind_group(&g::BindGroupDescriptor {
-            label: Some("shared shadow"),
-            layout: &shadow.get_bind_group_layout(0),
-            entries: &[camera_binding(&camera, 0)],
-        });
         Ok(Self {
             adapter: format!("{} ({:?})", info.name, info.backend),
             device,
@@ -256,7 +260,8 @@ impl Engine {
             camera,
             shadow,
             color,
-            shadow_bind,
+            shadow_bind: Vec::new(),
+            training,
             color_bind: Vec::new(),
             sampler,
             light_depth,
@@ -269,24 +274,46 @@ impl Engine {
         })
     }
 
-    /// One contiguous vertex range and one instance range per mesh.
-    fn upload(&mut self, vertices: &[u8], counts: Vec<(u32, u32)>) -> PyResult<()> {
-        let mut draws = Vec::new();
+    /// Mesh ranges are shared across worlds. Each world has its own ordered draws.
+    fn upload(
+        &mut self,
+        vertices: &[u8],
+        counts: Vec<u32>,
+        worlds: Vec<Vec<(usize, u32)>>,
+    ) -> PyResult<()> {
         let (mut v, mut i) = (0u32, 0u32);
         let invalid = || PyValueError::new_err("Invalid mesh or instance counts");
-        for (n, m) in counts {
-            if n == 0 || n % 3 != 0 || m == 0 {
+        let mut meshes = Vec::new();
+        for n in counts {
+            if n == 0 || n % 3 != 0 {
                 return Err(invalid());
             }
             let end = v.checked_add(n).ok_or_else(invalid)?;
-            let last = i.checked_add(m).ok_or_else(invalid)?;
-            draws.push((v..end, i..last));
+            meshes.push(v..end);
             v = end;
-            i = last;
+        }
+        let mut draws = Vec::new();
+        let mut offsets = vec![0];
+        for world in worlds {
+            if world.is_empty() {
+                return Err(invalid());
+            }
+            let mut ranges = Vec::new();
+            for (mesh, n) in world {
+                if n == 0 {
+                    return Err(invalid());
+                }
+                let last = i.checked_add(n).ok_or_else(invalid)?;
+                ranges.push((meshes.get(mesh).ok_or_else(invalid)?.clone(), i..last));
+                i = last;
+            }
+            draws.push(ranges);
+            offsets.push(i as usize * 96);
         }
         let size = u64::from(i) * 96;
         let limit = self.device.limits().max_buffer_size;
         if v == 0
+            || i == 0
             || u64::from(v) * 24 != vertices.len() as u64
             || size > limit
             || vertices.len() as u64 > limit
@@ -310,7 +337,7 @@ impl Engine {
             vertices,
             instances,
             draws,
-            size: size as usize,
+            offsets,
         });
         Ok(())
     }
@@ -321,6 +348,7 @@ impl Engine {
         camera: &[u8],
         instances: &[u8],
         all: bool,
+        first: usize,
     ) -> PyResult<Planes<'py>> {
         let count = camera.len() / UNIFORM_STRIDE as usize;
         if count == 0
@@ -334,62 +362,69 @@ impl Engine {
             .model
             .as_ref()
             .ok_or_else(|| PyValueError::new_err("Upload a scene first"))?;
-        if instances.len() != model.size {
+        let independent = model.draws.len() > 1;
+        let end = first.saturating_add(if independent { count } else { 1 });
+        if end > model.draws.len() || instances.len() != model.offsets[end] - model.offsets[first] {
             return Err(PyValueError::new_err(
                 "Unexpected camera or instance buffer size",
             ));
         }
         let start = Instant::now();
         self.queue.write_buffer(&self.camera, 0, camera);
-        self.queue.write_buffer(&model.instances, 0, instances);
+        self.queue
+            .write_buffer(&model.instances, model.offsets[first] as u64, instances);
         let mut cmd = self.device.create_command_encoder(&Default::default());
-        // The shadow shader depends on light_view and instance poses only.
-        // Render it once, then use one color layer per camera, in input order.
-        for index in 0..=count {
-            let shadow = index == 0;
-            let layer = index.saturating_sub(1);
-            let targets = self.targets.views[layer].each_ref().map(|view| {
-                Some(g::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    ops: g::Operations {
-                        load: g::LoadOp::Clear(g::Color::TRANSPARENT),
-                        store: g::StoreOp::Store,
-                    },
-                })
-            });
+        // A single scene shares one shadow map across views. Independent
+        // worlds overwrite it just before the corresponding color pass.
+        for layer in 0..count {
+            let world = if independent { first + layer } else { 0 };
+            for shadow in [true, false] {
+                if shadow && (self.training || (!independent && layer > 0)) {
+                    continue;
+                }
+                let targets = self.targets.views[layer].each_ref().map(|view| {
+                    Some(g::RenderPassColorAttachment {
+                        view,
+                        resolve_target: None,
+                        ops: g::Operations {
+                            load: g::LoadOp::Clear(g::Color::TRANSPARENT),
+                            store: g::StoreOp::Store,
+                        },
+                    })
+                });
 
-            let mut pass = cmd.begin_render_pass(&g::RenderPassDescriptor {
-                label: None,
-                color_attachments: if shadow { &[] } else { &targets },
-                depth_stencil_attachment: Some(g::RenderPassDepthStencilAttachment {
-                    view: if shadow {
-                        &self.light_depth
-                    } else {
-                        &self.depth
-                    },
-                    depth_ops: Some(g::Operations {
-                        load: g::LoadOp::Clear(1.0),
-                        store: g::StoreOp::Store,
+                let mut pass = cmd.begin_render_pass(&g::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: if shadow { &[] } else { &targets },
+                    depth_stencil_attachment: Some(g::RenderPassDepthStencilAttachment {
+                        view: if shadow {
+                            &self.light_depth
+                        } else {
+                            &self.depth
+                        },
+                        depth_ops: Some(g::Operations {
+                            load: g::LoadOp::Clear(1.0),
+                            store: g::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
                     }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            pass.set_pipeline(if shadow { &self.shadow } else { &self.color });
-            pass.set_bind_group(
-                0,
-                if shadow {
-                    &self.shadow_bind
-                } else {
-                    &self.color_bind[layer]
-                },
-                &[],
-            );
-            pass.set_vertex_buffer(0, model.vertices.slice(..));
-            pass.set_vertex_buffer(1, model.instances.slice(..));
-            for (vertices, instances) in &model.draws {
-                pass.draw(vertices.clone(), instances.clone())
+                    ..Default::default()
+                });
+                pass.set_pipeline(if shadow { &self.shadow } else { &self.color });
+                pass.set_bind_group(
+                    0,
+                    if shadow {
+                        &self.shadow_bind[layer]
+                    } else {
+                        &self.color_bind[layer]
+                    },
+                    &[],
+                );
+                pass.set_vertex_buffer(0, model.vertices.slice(..));
+                pass.set_vertex_buffer(1, model.instances.slice(..));
+                for (vertices, instances) in &model.draws[world] {
+                    pass.draw(vertices.clone(), instances.clone())
+                }
             }
         }
         // Profiling only: a fence separates drawing from the copy to host memory.

@@ -9,7 +9,7 @@
 
 These clips replay [RoboPhysics](https://github.com/RoboGoGoGo/RoboPhysics) poses at half speed with an orbiting camera. The renderer adds the cabinet, hardware and material finishes. The physics model uses a simple panel and a spherical probe. The pull is decorative, so it has no grasp or latch behavior.
 
-[Install](#install) · [Python example](#render-a-scene) · [Camera outputs](#camera-outputs) · [Batched cameras](#batched-cameras) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
+[Install](#install) · [Python example](#render-a-scene) · [Camera outputs](#camera-outputs) · [Batched cameras](#batched-cameras) · [Independent worlds](#independent-worlds) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
 
 ## Install
 
@@ -129,7 +129,30 @@ for group in renderer.iter_batches(rig.scene, cameras, chunk_size=32):
     print(group.instance.shape)
 ```
 
-Check `renderer.max_batch_size` for the current resolution. The limit is 256 views, reduced as needed to fit 128 MiB of row-aligned staging space, with a minimum of one view. The renderer retains its largest allocation for reuse. Render targets, meshes and NumPy results take additional space. At 160 × 120, 256 views need 90 MiB of staging space and return 107.8 MiB of arrays for all channels or 14.1 MiB for RGB alone. Use `rgb_only=True` with `iter_batches` to stream color.
+Batch calls automatically split large requests and return a single ordered result. Use `iter_batches` to avoid allocating the entire result. Check `renderer.max_batch_size` for the maximum per submission at this resolution. Each submission handles up to 256 views, reduced as needed to fit 128 MiB of row-aligned staging space, with a minimum of one view. The renderer retains its largest allocation for reuse. Render targets, meshes and NumPy results take additional space. At 160 × 120, 256 views need 90 MiB of staging space and return 107.8 MiB of arrays for all channels or 14.1 MiB for RGB alone. Use `rgb_only=True` with `iter_batches` to stream color.
+
+## Independent worlds
+
+Use a different scene, pose, light and camera per observation. Prepare the scenes once. RoboGraphics shares identical mesh data across worlds and keeps the draw lists separate. Each world has its own shadow pass in the default `studio` mode. Set `quality="training"` to skip shadow rendering while keeping material shading, depth, labels and normals.
+
+```python
+import robographics as rg
+from robographics.demo import demo
+
+runs = [demo("door"), demo("workbench")]
+renderer = rg.Renderer(320, 240, quality="training")
+worlds = renderer.prepare_worlds([rig.scene for rig, _ in runs])
+cameras = renderer.prepare_cameras([rig.camera for rig, _ in runs])
+
+for i, (rig, motion) in enumerate(runs):
+    motion.apply(rig, 8 * i)
+frame = renderer.render_worlds(worlds, cameras)
+print(frame.rgb.shape)  # (2, 240, 320, 3)
+```
+
+A single `Camera` broadcasts across worlds. Pass `rgb_only=True` for just the color array. Changes to live poses and lights are picked up at capture. If you add parts, prepare the worlds again. For vectorized updates, `worlds.transforms()` returns a copy of the placement matrices in world, mesh and instance order. Change them and pass `transforms=poses` to override live poses for one call. Geometry must fit the device buffer limits. All views in a call use the renderer's resolution.
+
+Run `python examples/worlds.py --worlds 256` to benchmark a moving ball per stage, including pose upload and RGB readback. Add `--quality studio` for shadows or `--all` for all sensor channels.
 
 ## Use RoboPhysics
 
@@ -230,4 +253,4 @@ maturin build --release --locked
 
 ### Current limits
 
-Each batch uses one scene state and one resolution. The renderer supports pinhole cameras, rigid meshes and opaque materials. It returns arrays in host memory. Direct CUDA tensor sharing, general CAD import, transparent surfaces and browser delivery remain future work. Camera outputs are synthetic and have not been calibrated against real hardware.
+Each renderer has a fixed resolution. Independent worlds use one camera each per call. The renderer supports pinhole cameras, rigid meshes and opaque materials. It returns arrays in host memory. Direct CUDA tensor sharing, general CAD import, transparent surfaces and browser delivery remain future work. Camera outputs are synthetic and have not been calibrated against real hardware.

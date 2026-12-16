@@ -134,7 +134,8 @@ struct Frame {
     let direct = ((1.-f)*diffuse/3.14159265 + f*distribution*mask)*nl*camera.sun.w;
     let ambient = mix(vec3f(.13,.11,.10),vec3f(.51,.58,.71),n.z*.5+.5);
     let reflected = studio(reflect(-view,n),rough)*(f0+(1.-f0)*pow(1.-nv,5.));
-    let shadow = visibility(v.world,n);
+    var shadow = 1.;
+    if (camera.forward.w > 0.) {shadow = visibility(v.world,n);}
     let indirect = (diffuse*ambient+reflected) * mix(.42,1.,mix(1.,shadow,smoothstep(0.,.48,nl)));
     let radiance = (direct*shadow*vec3f(1.,.93,.84)+indirect)*camera.eye.w;
     let tone = (radiance*(2.51*radiance+.03))/(radiance*(2.43*radiance+.59)+.14);

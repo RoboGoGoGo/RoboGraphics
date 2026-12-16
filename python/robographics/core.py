@@ -171,6 +171,7 @@ class Scene:
     def __init__(self, light=Light()):
         self.light = light
         self._parts = {}
+        self._revision = 0
 
     @property
     def part_count(self):
@@ -194,6 +195,7 @@ class Scene:
         if transform.shape != (4, 4):
             raise ValueError("Expected a 4x4 pose")
         self._parts.setdefault(mesh, []).append((transform, material.pack(instance)))
+        self._revision += 1
         return transform
 
 
@@ -228,78 +230,161 @@ class CameraBatch:
         return len(self._rows)
 
 
-class Renderer:
-    """GPU resources stay allocated across calls. Use one renderer per rendering thread."""
+class WorldBatch:
+    """Independent scenes sharing mesh storage, with live poses and lighting."""
 
-    def __init__(self, width=640, height=480, *, shadow_size=1024):
-        self._gpu = Engine(width, height, shadow_size)
-        self.width, self.height = width, height
-        self.adapter = self._gpu.adapter
-        self._scene = None
-        self._layout = None
-
-    def _upload(self, scene, layout):
-        if not layout:
-            raise ValueError("Add geometry before rendering")
-        parts = [item for group in scene._parts.values() for item in group]
-        self._gpu.upload(
-            b"".join(mesh._data for mesh, _ in layout),
-            [(mesh.triangles * 3, n) for mesh, n in layout],
-        )
+    def __init__(self, scenes):
+        self.scenes = tuple(scenes)
+        if not self.scenes or not all(isinstance(s, Scene) and s._parts for s in self.scenes):
+            raise ValueError("Expected one or more nonempty Scene objects")
+        self._sizes = tuple(s._revision for s in self.scenes)
+        self._draws = []
+        self._offsets = [0]
+        meshes = {}
+        parts = []
+        for scene in self.scenes:
+            draws = []
+            for mesh, group in scene._parts.items():
+                index = meshes.setdefault(mesh._data, len(meshes))
+                draws.append((index, len(group)))
+                parts.extend(group)
+            self._draws.append(draws)
+            self._offsets.append(len(parts))
+        self._vertices = tuple(meshes)
         self._poses = [part[0] for part in parts]
         self._rows = np.empty((len(parts), 24), dtype="<f4")
         self._rows[:, 16:] = [part[1] for part in parts]
-        self._layout = layout
-        self._scene = scene
+
+    def __len__(self):
+        return len(self.scenes)
+
+    def transforms(self):
+        """Snapshot of flat world, mesh, instance order. Pass a modified copy to render_worlds."""
+        return np.asarray(self._poses, dtype="<f4")
+
+    def _update(self, transforms):
+        if any(s._revision != n for s, n in zip(self.scenes, self._sizes, strict=True)):
+            raise ValueError("Scene geometry changed. Call prepare_worlds again")
+        poses = self.transforms() if transforms is None else np.asarray(transforms, dtype="<f4")
+        if poses.shape != (len(self._poses), 4, 4):
+            raise ValueError("Expected one 4x4 transform per mesh placement")
+        self._rows[:, :16] = poses.transpose(0, 2, 1).reshape(-1, 16)
+        if not np.isfinite(self._rows).all():
+            raise ValueError("Nonfinite scene")
+
+
+class Renderer:
+    """GPU resources stay allocated across calls. Use one renderer per rendering thread."""
+
+    def __init__(self, width=640, height=480, *, shadow_size=1024, quality="studio"):
+        if quality not in ("training", "studio"):
+            raise ValueError("Expected quality 'training' or 'studio'")
+        self._training = quality == "training"
+        self._gpu = Engine(width, height, 64 if self._training else shadow_size, self._training)
+        self.width, self.height = width, height
+        self.adapter = self._gpu.adapter
+        self._active = None
 
     @property
     def max_batch_size(self):
-        """View limit per submission, bounded by texture layers and aligned staging memory."""
+        """Hardware submission size. Larger requests are automatically split."""
         return self._gpu.max_batch_size
 
     def prepare_cameras(self, cameras):
-        """Cache a fixed group of cameras at this resolution."""
+        """Cache ordered cameras at this resolution. Large groups can span submissions."""
         if isinstance(cameras, CameraBatch):
             if cameras._size != (self.width, self.height):
                 raise ValueError("Camera batch resolution differs from renderer")
             batch = cameras
         else:
-            batch = tuple(islice(cameras, self.max_batch_size + 1))
-        if not 1 <= len(batch) <= self.max_batch_size:
-            raise ValueError(
-                f"Expected 1 to {self.max_batch_size} cameras. Use iter_batches for longer sequences"
-            )
-        if isinstance(batch, CameraBatch):
-            return batch
-        return CameraBatch(self.width, self.height, batch)
+            batch = CameraBatch(self.width, self.height, tuple(cameras))
+        if not len(batch):
+            raise ValueError("Expected at least one camera")
+        return batch
 
-    def _capture(self, scene, cameras, full):
-        batch = self.prepare_cameras(cameras)
-        layout = tuple((mesh, len(group)) for mesh, group in scene._parts.items())
-        if self._scene is not scene or layout != self._layout:
-            self._upload(scene, layout)
-        light = scene.light
-        uniforms = batch._rows.copy()
-        uniforms[:, 16:32] = light.matrix().T.ravel()
-        uniforms[:, 39] = light.radius
-        uniforms[:, 40:43] = unit(light.direction)
-        uniforms[:, 43] = light.intensity
-        transforms = np.asarray(self._poses)
-        self._rows[:, :16] = transforms.transpose(0, 2, 1).reshape(-1, 16)
-        if not np.isfinite(self._rows).all() or not np.isfinite(uniforms).all():
-            raise ValueError("Nonfinite scene")
-        color, data, packed_normals = self._gpu.render(
-            uniforms.tobytes(), self._rows.tobytes(), full
-        )
-        shape = (len(batch), self.height, self.width)
+    def prepare_worlds(self, scenes):
+        """Cache geometry and materials, retaining references to live scene poses."""
+        return WorldBatch(scenes)
+
+    def _activate(self, worlds):
+        if isinstance(worlds, Scene):
+            if (
+                self._active is None
+                or len(self._active) != 1
+                or self._active.scenes[0] is not worlds
+                or worlds._revision != self._active._sizes[0]
+            ):
+                worlds = self.prepare_worlds([worlds])
+            else:
+                worlds = self._active
+        if not isinstance(worlds, WorldBatch):
+            raise TypeError("Expected a Scene or prepared WorldBatch")
+        if self._active is not worlds:
+            self._gpu.upload(
+                b"".join(worlds._vertices), [len(v) // 24 for v in worlds._vertices], worlds._draws
+            )
+            self._active = worlds
+        return worlds
+
+    def _inputs(self, source, cameras, transforms):
+        worlds = self._activate(source)
+        cameras = self.prepare_cameras([cameras] if isinstance(cameras, Camera) else cameras)
+        if len(worlds) > 1 and len(cameras) not in (1, len(worlds)):
+            raise ValueError("Expected one shared camera or one camera per world")
+        count = max(len(worlds), len(cameras))
+        uniforms = np.broadcast_to(cameras._rows, (count, 64)).copy()
+        last = None
+        for i, scene in enumerate(worlds.scenes):
+            light = scene.light
+            if light is not last:
+                lighting = (light.matrix().T.ravel(), unit(light.direction))
+                last = light
+            row = uniforms[i] if len(worlds) > 1 else uniforms
+            row[..., 16:32] = lighting[0]
+            row[..., 39] = 0 if self._training else light.radius
+            row[..., 40:43] = lighting[1]
+            row[..., 43] = light.intensity
+        if not np.isfinite(uniforms).all():
+            raise ValueError("Nonfinite light")
+        worlds._update(transforms)
+        for start in range(0, count, self.max_batch_size):
+            stop = min(count, start + self.max_batch_size)
+            a, b = (start, stop) if len(worlds) > 1 else (0, 1)
+            rows = worlds._rows[worlds._offsets[a] : worlds._offsets[b]]
+            yield count, start, stop, uniforms[start:stop].tobytes(), rows.tobytes(), a
+
+    def _capture(self, source, cameras, full, transforms=None):
+        output = None
+        for total, start, stop, uniforms, rows, first in self._inputs(source, cameras, transforms):
+            data = self._gpu.render(uniforms, rows, full, first)
+            chunk = self._decode(data, stop - start, full)
+            if stop - start == total:
+                return chunk if full else chunk[0]
+            if output is None:
+                output = [np.empty((total, *v.shape[1:]), v.dtype) for v in chunk]
+            for dst, src in zip(output, chunk, strict=True):
+                dst[start:stop] = src
+        for array in output:
+            array.setflags(write=False)
+        return Frame(*output) if full else output[0]
+
+    def _decode(self, data, n, full):
+        color, scalar, packed_normals = data
+        shape = (n, self.height, self.width)
         rgb = np.frombuffer(color, np.uint8).reshape(*shape, 3)
         if not full:
-            return rgb
-        count = len(batch) * self.height * self.width
-        depth = np.frombuffer(data, "<f4", count).reshape(shape)
-        ids = np.frombuffer(data, "<u4", count, 4 * count).reshape(shape)
+            return (rgb,)
+        count = n * self.height * self.width
+        depth = np.frombuffer(scalar, "<f4", count).reshape(shape)
+        ids = np.frombuffer(scalar, "<u4", count, 4 * count).reshape(shape)
         normals = np.frombuffer(packed_normals, "<f4").reshape(*shape, 3)
         return Frame(rgb, depth, ids, normals)
+
+    def render_worlds(self, worlds, cameras, *, transforms=None, rgb_only=False):
+        """Capture independent worlds with one shared camera or one per world."""
+        if not isinstance(worlds, WorldBatch):
+            raise TypeError("Call prepare_worlds first")
+        return self._capture(worlds, cameras, not rgb_only, transforms)
 
     def rgb_batch(self, scene, cameras):
         """Read only colors, in camera order, as a B × H × W × 3 uint8 array."""
