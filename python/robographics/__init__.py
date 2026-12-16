@@ -1,10 +1,11 @@
 """RoboGraphics, a headless GPU renderer for robotics."""
 
-from .core import Camera, Frame, Light, Material, Mesh, Renderer, Scene, pose
+from .core import Camera, CameraBatch, Frame, Light, Material, Mesh, Renderer, Scene, pose
 from .shapes import box, cylinder, sphere
 
 __all__ = [
     "Camera",
+    "CameraBatch",
     "Frame",
     "Light",
     "Material",

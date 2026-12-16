@@ -9,7 +9,7 @@
 
 These clips replay [RoboPhysics](https://github.com/RoboGoGoGo/RoboPhysics) poses at half speed with an orbiting camera. The renderer adds the cabinet, hardware and material finishes. The physics model uses a simple panel and a spherical probe. The pull is decorative, so it has no grasp or latch behavior.
 
-[Install](#install) · [Python example](#render-a-scene) · [Camera outputs](#camera-outputs) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
+[Install](#install) · [Python example](#render-a-scene) · [Camera outputs](#camera-outputs) · [Batched cameras](#batched-cameras) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
 
 ## Install
 
@@ -96,6 +96,34 @@ Reuse the renderer, scene and meshes. Repeated references to one `Mesh` share a 
 
 All channels are zero on background pixels. Rows start at the top. `fovy` is the vertical field of view in degrees. `near` and `far` use metres. Depth and IDs cover rendered surfaces, including decorative geometry. They do not guarantee physical contact. In the gripper model IDs 1 and 2 denote the jaws, 3 the ball and 4 the stage.
 
+## Batched cameras
+
+Capture one scene pose from many viewpoints. A batch shares the mesh buffers, transform upload and shadow map. Each camera has its own projection and exposure. The renderer submits the views together and waits for one readback. Results follow camera order, with a leading view axis on every channel.
+
+```python
+from robographics import Renderer
+from robographics.demo import demo
+from robographics.viewer import orbit
+
+rig, motion = demo("door")
+renderer = Renderer(160, 120)
+cameras = [orbit(rig.camera, (i - 127.5) / 128, 0, 1.1) for i in range(256)]
+bank = renderer.prepare_cameras(cameras)  # reuse while only the scene moves
+motion.apply(rig, 16)
+frames = renderer.render_batch(rig.scene, bank)
+print(frames.rgb.shape, frames.depth.shape)  # (256, 120, 160, 3) (256, 120, 160)
+rgb = renderer.rgb_batch(rig.scene, bank)   # read back only color
+```
+
+Pass a list of `Camera` objects directly when the cameras move. For larger sets, stream the original cameras in groups and process each result before moving the scene.
+
+```python
+for group in renderer.iter_batches(rig.scene, cameras, chunk_size=32):
+    print(group.instance.shape)
+```
+
+Check `renderer.max_batch_size` for the current resolution. The limit is 256 views, reduced as needed to fit 128 MiB of row-aligned staging space, with a minimum of one view. The renderer retains its largest allocation for reuse. Render targets, meshes and NumPy results take additional space. At 160 × 120, 256 views need 90 MiB of staging space and return 107.8 MiB of arrays for all channels or 14.1 MiB for RGB alone. Use `rgb_only=True` with `iter_batches` to stream color.
+
 ## Use RoboPhysics
 
 Install the simulator separately to regenerate motion or supply controls from its viewer.
@@ -153,6 +181,22 @@ python examples/benchmark.py door --width 1920 --height 1080 --profile
 
 The [profiler](examples/benchmark.py) inserts an extra synchronization point to isolate readback. In a separate 1080p cabinet run with all channels, median wall times were 0.57 ms to submit and finish rendering, 2.08 ms to copy and map the buffers, and 5.28 ms to pack the host arrays. These timings include driver and CPU work. They are not GPU hardware timestamps.
 
+### Many views of one pose
+
+[The camera benchmark](examples/multiview.py) checks every channel of every view against individual renders at one pose. It then times 20 poses after three warm-ups per mode on the RTX A6000. Both modes reuse prepared cameras, update the scene once per pose and include NumPy readback. Rates count individual views. Latencies cover the whole set.
+
+| Scene | Views × resolution | Channels | One at a time, views/s | Batched views/s | Batch median / p95 |
+| --- | --- | --- | ---: | ---: | ---: |
+| Cabinet | 256 × 160 × 120 | RGB | 5,476 | 33,214 | 7.65 / 8.18 ms |
+| Cabinet | 256 × 160 × 120 | All | 3,957 | 5,169 | 49.67 / 51.45 ms |
+| Cabinet | 32 × 320 × 240 | RGB | 4,639 | 12,433 | 2.67 / 2.77 ms |
+| Cabinet | 32 × 320 × 240 | All | 2,206 | 3,601 | 8.85 / 9.26 ms |
+
+```sh
+python examples/multiview.py --views 256
+python examples/multiview.py --views 32 --width 320 --height 240
+```
+
 ## Development
 
 From the checkout with a recent Rust toolchain and Python virtual environment, run the local checks below. The renderer tests need a graphics adapter. The window test uses SDL's dummy display. Physics comparisons run when RoboPhysics is installed.
@@ -170,4 +214,4 @@ maturin build --release --locked
 
 ### Current limits
 
-This first version uses one pinhole camera per render call, rigid meshes and opaque materials. It returns arrays in host memory. Concurrent batched cameras, direct CUDA tensor sharing, general CAD import, transparent surfaces and browser delivery remain future work. Camera outputs are synthetic and have not been calibrated against real hardware.
+Each batch uses one scene state and one resolution. The renderer supports pinhole cameras, rigid meshes and opaque materials. It returns arrays in host memory. Direct CUDA tensor sharing, general CAD import, transparent surfaces and browser delivery remain future work. Camera outputs are synthetic and have not been calibrated against real hardware.

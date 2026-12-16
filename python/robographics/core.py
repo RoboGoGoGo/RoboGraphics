@@ -1,6 +1,7 @@
 """Metric scene geometry, calibration, materials and native readback."""
 
 from dataclasses import dataclass
+from itertools import islice
 from typing import NamedTuple
 
 import numpy as np
@@ -188,6 +189,30 @@ class Frame(NamedTuple):
     normal: np.ndarray
 
 
+class CameraBatch:
+    """Snapshot of ordered pinhole calibrations. Reusable across poses and lighting changes."""
+
+    def __init__(self, width, height, cameras):
+        self._size = (width, height)
+        # The shader uses 44 floats. Each uniform starts at a 256-byte boundary.
+        rows = np.zeros((len(cameras), 64), dtype="<f4")
+        for row, camera in zip(rows, cameras, strict=True):
+            if not isinstance(camera, Camera):
+                raise TypeError("Expected Camera objects")
+            eye = _vector(camera.eye)
+            row[:16] = camera.matrix(width, height).T.ravel()
+            row[32:35] = eye
+            row[35] = camera.exposure
+            row[36:39] = unit(_vector(camera.target) - eye)
+        if not np.isfinite(rows).all():
+            raise ValueError("Nonfinite camera")
+        rows.setflags(write=False)
+        self._rows = rows
+
+    def __len__(self):
+        return len(self._rows)
+
+
 class Renderer:
     """GPU resources stay allocated across calls. Use one renderer per rendering thread."""
 
@@ -212,43 +237,76 @@ class Renderer:
         self._layout = layout
         self._scene = scene
 
-    def _read(self, scene, camera, full):
+    @property
+    def max_batch_size(self):
+        """View limit per submission, bounded by texture layers and aligned staging memory."""
+        return self._gpu.max_batch_size
+
+    def prepare_cameras(self, cameras):
+        """Cache a fixed group of cameras at this resolution."""
+        if isinstance(cameras, CameraBatch):
+            if cameras._size != (self.width, self.height):
+                raise ValueError("Camera batch resolution differs from renderer")
+            batch = cameras
+        else:
+            batch = tuple(islice(cameras, self.max_batch_size + 1))
+        if not 1 <= len(batch) <= self.max_batch_size:
+            raise ValueError(
+                f"Expected 1 to {self.max_batch_size} cameras. Use iter_batches for longer sequences"
+            )
+        if isinstance(batch, CameraBatch):
+            return batch
+        return CameraBatch(self.width, self.height, batch)
+
+    def _capture(self, scene, cameras, full):
+        batch = self.prepare_cameras(cameras)
         layout = tuple((mesh, len(group)) for mesh, group in scene._parts.items())
         if self._scene is not scene or layout != self._layout:
             self._upload(scene, layout)
         light = scene.light
-        eye = _vector(camera.eye)
-        uniforms = np.array(
-            [
-                *camera.matrix(self.width, self.height).T.ravel(),
-                *light.matrix().T.ravel(),
-                *eye,
-                camera.exposure,
-                *unit(_vector(camera.target) - eye),
-                light.radius,
-                *unit(light.direction),
-                light.intensity,
-            ],
-            dtype="<f4",
-        )
+        uniforms = batch._rows.copy()
+        uniforms[:, 16:32] = light.matrix().T.ravel()
+        uniforms[:, 39] = light.radius
+        uniforms[:, 40:43] = unit(light.direction)
+        uniforms[:, 43] = light.intensity
         transforms = np.asarray(self._poses)
         self._rows[:, :16] = transforms.transpose(0, 2, 1).reshape(-1, 16)
         if not np.isfinite(self._rows).all() or not np.isfinite(uniforms).all():
             raise ValueError("Nonfinite scene")
-        return self._gpu.render(uniforms.tobytes(), self._rows.tobytes(), full)
+        color, data, packed_normals = self._gpu.render(
+            uniforms.tobytes(), self._rows.tobytes(), full
+        )
+        shape = (len(batch), self.height, self.width)
+        rgb = np.frombuffer(color, np.uint8).reshape(*shape, 3)
+        if not full:
+            return rgb
+        count = len(batch) * self.height * self.width
+        depth = np.frombuffer(data, "<f4", count).reshape(shape)
+        ids = np.frombuffer(data, "<u4", count, 4 * count).reshape(shape)
+        normals = np.frombuffer(packed_normals, "<f4").reshape(*shape, 3)
+        return Frame(rgb, depth, ids, normals)
+
+    def rgb_batch(self, scene, cameras):
+        """Read only colors, in camera order, as a B × H × W × 3 uint8 array."""
+        return self._capture(scene, cameras, False)
+
+    def render_batch(self, scene, cameras):
+        """Render a single pose from multiple cameras. Every channel starts with a view axis."""
+        return self._capture(scene, cameras, True)
+
+    def iter_batches(self, scene, cameras, *, chunk_size=None, rgb_only=False):
+        """Stream bounded batches of views. Keep the scene fixed while iterating."""
+        n = self.max_batch_size if chunk_size is None else chunk_size
+        if type(n) is not int or not 1 <= n <= self.max_batch_size:
+            raise ValueError(f"Expected chunk_size from 1 to {self.max_batch_size}")
+        source = iter(cameras)
+        while group := tuple(islice(source, n)):
+            yield self._capture(scene, group, not rgb_only)
 
     def rgb(self, scene, camera):
         """Read only the color attachment as HWC uint8."""
-        data, _, _ = self._read(scene, camera, False)
-        return np.frombuffer(data, np.uint8).reshape(self.height, self.width, 3)
+        return self.rgb_batch(scene, (camera,))[0]
 
     def render(self, scene, camera):
         """Return aligned RGB, axial depth in metres, object IDs and world-space normals."""
-        color, data, packed_normals = self._read(scene, camera, True)
-        h, w = self.height, self.width
-        count = h * w
-        depth = np.frombuffer(data, "<f4", count).reshape(h, w)
-        ids = np.frombuffer(data, "<u4", count, 4 * count).reshape(h, w)
-        normals = np.frombuffer(packed_normals, "<f4").reshape(h, w, 3)
-        rgb = np.frombuffer(color, np.uint8).reshape(h, w, 3)
-        return Frame(rgb, depth, ids, normals)
+        return Frame(*(a[0] for a in self.render_batch(scene, (camera,))))

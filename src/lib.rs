@@ -1,10 +1,12 @@
 //! Persistent headless renderer. Positions and normals are local to each mesh.
 //! Instances carry rigid transforms, reflectance, surface parameters and object IDs.
+mod targets;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use std::sync::mpsc;
 use std::time::Instant;
+use targets::{Targets, MAX_VIEWS, UNIFORM_SIZE, UNIFORM_STRIDE};
 use wgpu::{self as g, util::DeviceExt};
 
 const ATTR: [g::VertexAttribute; 2] = g::vertex_attr_array![0=>Float32x3,1=>Float32x3];
@@ -45,14 +47,13 @@ struct Engine {
     shadow: g::RenderPipeline,
     color: g::RenderPipeline,
     shadow_bind: g::BindGroup,
-    color_bind: g::BindGroup,
+    color_bind: Vec<g::BindGroup>,
+    sampler: g::Sampler,
     light_depth: g::TextureView,
     depth: g::TextureView,
-    targets: [g::Texture; 4],
-    views: [g::TextureView; 4],
-    staging: g::Buffer,
-    pitch: u32,
-    extent: g::Extent3d,
+    targets: Targets,
+    #[pyo3(get)]
+    max_batch_size: u32,
     model: Option<Model>,
 }
 
@@ -116,6 +117,53 @@ fn pipeline(device: &g::Device, code: &g::ShaderModule, shadow: bool) -> g::Rend
     })
 }
 
+fn camera_binding(buffer: &g::Buffer, layer: u32) -> g::BindGroupEntry<'_> {
+    g::BindGroupEntry {
+        binding: 0,
+        resource: g::BindingResource::Buffer(g::BufferBinding {
+            buffer,
+            offset: u64::from(layer) * UNIFORM_STRIDE,
+            size: g::BufferSize::new(UNIFORM_SIZE),
+        }),
+    }
+}
+
+impl Engine {
+    fn reserve(&mut self, count: u32) {
+        if count > self.targets.extent.depth_or_array_layers {
+            self.targets = Targets::new(
+                &self.device,
+                g::Extent3d {
+                    depth_or_array_layers: count,
+                    ..self.targets.extent
+                },
+            );
+        }
+        if self.color_bind.len() >= count as usize {
+            return;
+        }
+        let layout = self.color.get_bind_group_layout(0);
+        for layer in self.color_bind.len() as u32..count {
+            self.color_bind
+                .push(self.device.create_bind_group(&g::BindGroupDescriptor {
+                    label: Some("camera"),
+                    layout: &layout,
+                    entries: &[
+                        camera_binding(&self.camera, layer),
+                        g::BindGroupEntry {
+                            binding: 1,
+                            resource: g::BindingResource::TextureView(&self.light_depth),
+                        },
+                        g::BindGroupEntry {
+                            binding: 2,
+                            resource: g::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                }));
+        }
+    }
+}
+
 #[pymethods]
 impl Engine {
     #[new]
@@ -156,7 +204,7 @@ impl Engine {
         }
         let camera = device.create_buffer(&g::BufferDescriptor {
             label: Some("camera and light"),
-            size: 176,
+            size: UNIFORM_STRIDE * u64::from(MAX_VIEWS),
             usage: g::BufferUsages::UNIFORM | g::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -189,45 +237,17 @@ impl Engine {
         .create_view(&Default::default());
         let depth =
             surface(extent, DEPTH, g::TextureUsages::empty()).create_view(&Default::default());
-        let targets = OUTPUTS.map(|format| surface(extent, format, g::TextureUsages::COPY_SRC));
-        let views = targets
-            .each_ref()
-            .map(|t| t.create_view(&Default::default()));
+        let targets = Targets::new(&device, extent);
         let sampler = device.create_sampler(&g::SamplerDescriptor {
             compare: Some(g::CompareFunction::LessEqual),
             mag_filter: g::FilterMode::Linear,
             min_filter: g::FilterMode::Linear,
             ..Default::default()
         });
-        let bindings = [
-            g::BindGroupEntry {
-                binding: 0,
-                resource: camera.as_entire_binding(),
-            },
-            g::BindGroupEntry {
-                binding: 1,
-                resource: g::BindingResource::TextureView(&light_depth),
-            },
-            g::BindGroupEntry {
-                binding: 2,
-                resource: g::BindingResource::Sampler(&sampler),
-            },
-        ];
-        let bind = |pipeline: &g::RenderPipeline, n| {
-            device.create_bind_group(&g::BindGroupDescriptor {
-                label: None,
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &bindings[..n],
-            })
-        };
-        let shadow_bind = bind(&shadow, 1);
-        let color_bind = bind(&color, 3);
-        let pitch = (width * 4).next_multiple_of(g::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let staging = device.create_buffer(&g::BufferDescriptor {
-            label: Some("camera readback"),
-            size: u64::from(pitch) * u64::from(height) * 4,
-            usage: g::BufferUsages::MAP_READ | g::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let shadow_bind = device.create_bind_group(&g::BindGroupDescriptor {
+            label: Some("shared shadow"),
+            layout: &shadow.get_bind_group_layout(0),
+            entries: &[camera_binding(&camera, 0)],
         });
         Ok(Self {
             adapter: format!("{} ({:?})", info.name, info.backend),
@@ -237,14 +257,12 @@ impl Engine {
             shadow,
             color,
             shadow_bind,
-            color_bind,
+            color_bind: Vec::new(),
+            sampler,
             light_depth,
             depth,
             targets,
-            views,
-            staging,
-            pitch,
-            extent,
+            max_batch_size: targets::limit(width, height),
             model: None,
             profile: false,
             stages_ms: None,
@@ -304,11 +322,19 @@ impl Engine {
         instances: &[u8],
         all: bool,
     ) -> PyResult<Planes<'py>> {
+        let count = camera.len() / UNIFORM_STRIDE as usize;
+        if count == 0
+            || count > self.max_batch_size as usize
+            || camera.len() != count * UNIFORM_STRIDE as usize
+        {
+            return Err(PyValueError::new_err("Invalid camera batch"));
+        }
+        self.reserve(count as u32);
         let model = self
             .model
             .as_ref()
             .ok_or_else(|| PyValueError::new_err("Upload a scene first"))?;
-        if camera.len() != 176 || instances.len() != model.size {
+        if instances.len() != model.size {
             return Err(PyValueError::new_err(
                 "Unexpected camera or instance buffer size",
             ));
@@ -317,17 +343,22 @@ impl Engine {
         self.queue.write_buffer(&self.camera, 0, camera);
         self.queue.write_buffer(&model.instances, 0, instances);
         let mut cmd = self.device.create_command_encoder(&Default::default());
-        let targets = self.views.each_ref().map(|view| {
-            Some(g::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                ops: g::Operations {
-                    load: g::LoadOp::Clear(g::Color::TRANSPARENT),
-                    store: g::StoreOp::Store,
-                },
-            })
-        });
-        for shadow in [true, false] {
+        // The shadow shader depends on light_view and instance poses only.
+        // Render it once, then use one color layer per camera, in input order.
+        for index in 0..=count {
+            let shadow = index == 0;
+            let layer = index.saturating_sub(1);
+            let targets = self.targets.views[layer].each_ref().map(|view| {
+                Some(g::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: g::Operations {
+                        load: g::LoadOp::Clear(g::Color::TRANSPARENT),
+                        store: g::StoreOp::Store,
+                    },
+                })
+            });
+
             let mut pass = cmd.begin_render_pass(&g::RenderPassDescriptor {
                 label: None,
                 color_attachments: if shadow { &[] } else { &targets },
@@ -351,7 +382,7 @@ impl Engine {
                 if shadow {
                     &self.shadow_bind
                 } else {
-                    &self.color_bind
+                    &self.color_bind[layer]
                 },
                 &[],
             );
@@ -370,23 +401,9 @@ impl Engine {
         }
         let rendered = Instant::now();
         let planes = if all { 4 } else { 1 };
-        let plane = u64::from(self.pitch) * u64::from(self.extent.height);
-        for (i, texture) in self.targets.iter().take(planes).enumerate() {
-            cmd.copy_texture_to_buffer(
-                texture.as_image_copy(),
-                g::TexelCopyBufferInfo {
-                    buffer: &self.staging,
-                    layout: g::TexelCopyBufferLayout {
-                        offset: i as u64 * plane,
-                        bytes_per_row: Some(self.pitch),
-                        rows_per_image: None,
-                    },
-                },
-                self.extent,
-            );
-        }
+        let plane = self.targets.copy(&mut cmd, count as u32, planes);
         self.queue.submit([cmd.finish()]);
-        let slice = self.staging.slice(..plane * planes as u64);
+        let slice = self.targets.staging.slice(..plane * planes as u64);
         let (send, recv) = mpsc::channel();
         slice.map_async(g::MapMode::Read, move |result| {
             let _ = send.send(result);
@@ -402,9 +419,9 @@ impl Engine {
         // Keep RGB, scalar planes and normals in separate allocations. Consumers
         // retaining just RGB will not retain 20 extra bytes per pixel.
         let data = slice.get_mapped_range();
-        let pitch = self.pitch as usize;
-        let width = self.extent.width as usize;
-        let pixels = width * self.extent.height as usize;
+        let pitch = self.targets.pitch as usize;
+        let width = self.targets.extent.width as usize;
+        let pixels = width * self.targets.extent.height as usize * count;
         let plane = plane as usize;
         let result = (|| -> PyResult<Planes<'py>> {
             let color = PyBytes::new_with(py, 3 * pixels, |rgb| {
@@ -465,7 +482,7 @@ impl Engine {
             Ok((color, scalar, normals))
         })();
         drop(data);
-        self.staging.unmap();
+        self.targets.staging.unmap();
         self.stages_ms = self.profile.then(|| {
             (
                 (rendered - start).as_secs_f64() * 1e3,
