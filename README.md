@@ -30,6 +30,7 @@ The base install (`python -m pip install .`) uses NumPy and builds the native ex
 ```sh
 python -m robographics door
 python -m robographics gripper
+python -m robographics workbench
 ```
 
 Drag to orbit, scroll to zoom and press **Tab** to cycle through the four channels. **Space** pauses playback, **←** and **→** step through samples, **R** resets the camera and timeline, and **Esc** closes the window.
@@ -97,6 +98,12 @@ Reuse the renderer, scene and meshes. Repeated references to one `Mesh` share a 
 All channels are zero on background pixels. Rows start at the top. `fovy` is the vertical field of view in degrees. `near` and `far` use metres. Depth and IDs cover rendered surfaces, including decorative geometry. They do not guarantee physical contact. In the gripper model IDs 1 and 2 denote the jaws, 3 the ball and 4 the stage.
 
 ## Batched cameras
+
+[![Four synchronized views of a gripper closing on a ball at an assembly bench](docs/workbench.webp)](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/workbench.mp4)
+
+**[Watch the four-camera clip](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/workbench.mp4)** · [Camera setup and recording code](examples/workbench.py)
+
+The workbench uses 898 parts, 67 distinct meshes and 105,480 triangles per pass. All four cameras capture the same gripper trajectory at each step. The clip shows the first 20 samples at half speed. The workbench, drawers, power supply and trays add visible surfaces and occlusions only. RoboPhysics still simulates the original gripper task. IDs 1–4 match the gripper example. Each drawer has an ID from 10–49 and each occupied tray slot has a part ID from 50–89.
 
 Capture one scene pose from many viewpoints. A batch shares the mesh buffers, transform upload and shadow map. Each camera has its own projection and exposure. The renderer submits the views together and waits for one readback. Results follow camera order, with a leading view axis on every channel.
 
@@ -191,8 +198,17 @@ The [profiler](examples/benchmark.py) inserts an extra synchronization point to 
 | Cabinet | 256 × 160 × 120 | All | 3,957 | 5,169 | 49.67 / 51.45 ms |
 | Cabinet | 32 × 320 × 240 | RGB | 4,639 | 12,433 | 2.67 / 2.77 ms |
 | Cabinet | 32 × 320 × 240 | All | 2,206 | 3,601 | 8.85 / 9.26 ms |
+| Workbench | 256 × 160 × 120 | RGB | 3,038 | 20,269 | 12.70 / 12.92 ms |
+| Workbench | 256 × 160 × 120 | All | 2,569 | 4,689 | 54.43 / 55.19 ms |
+| Workbench | 4 groups of 64 × 160 × 120 | All | 2,569 | 7,922 | 32.35 / 32.70 ms |
+
+**Choosing a batch size.** For RGB on this workbench, one batch of 256 was fastest among the tested sizes. For all four channels, processing four groups of 64 separately reduced median time for the same 256 views by 41%. A separate eight-pose run with `--profile` measured 38.27 ms median for host packing at 256, versus 16.07 ms total for four groups of 64. Grouping helps when you can consume each result immediately. The benchmark discards outputs after readback and excludes concatenation.
+
+In separate Linux processes rendering eight workbench poses, peak resident memory was 565 MiB for groups of 64 and 780 MiB for groups of 256. Each process prepared the cameras once and released each result before reading the next group. These figures include the Python process and driver mappings. GPU memory usage is separate.
 
 ```sh
+python examples/multiview.py --name workbench --views 256 --chunk 64
+python examples/multiview.py --name workbench --views 256 --chunk 64 --profile --steps 8
 python examples/multiview.py --views 256
 python examples/multiview.py --views 32 --width 320 --height 240
 ```
@@ -210,7 +226,7 @@ python -m pytest -q
 maturin build --release --locked
 ```
 
-[Regenerate the pose recordings](examples/record.py) with `python examples/record.py` and RoboPhysics installed. [Rebuild the gallery](examples/gallery.py) with `python examples/gallery.py`. Use `maturin develop --release` after native changes.
+[Regenerate the pose recordings](examples/record.py) with `python examples/record.py` and RoboPhysics installed. [Rebuild the gallery](examples/gallery.py) with `python examples/gallery.py` and generate the four-camera clip with `python examples/workbench.py`. Use `maturin develop --release` after native changes.
 
 ### Current limits
 

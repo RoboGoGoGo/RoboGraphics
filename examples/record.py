@@ -3,12 +3,12 @@
 import json
 from pathlib import Path
 
-from robographics.demo import MODELS
+from robographics.demo import TASKS
 from robophysics.viewer import record
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1] / "python" / "robographics" / "data"
-    for name in MODELS:
+    for name in sorted(set(TASKS.values())):
         data = record(name)
         compact = {
             "task": data["task"],

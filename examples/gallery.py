@@ -6,7 +6,7 @@ import imageio_ffmpeg
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from robographics import Renderer
-from robographics.demo import MODELS, demo
+from robographics.demo import demo
 from robographics.viewer import orbit
 
 OUT = Path(__file__).resolve().parents[1] / "docs"
@@ -80,5 +80,5 @@ def channels():
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     channels()
-    for name in MODELS:
+    for name in ("door", "gripper"):
         clip(name)

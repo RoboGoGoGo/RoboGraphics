@@ -116,7 +116,7 @@ def cabinet():
     return rig
 
 
-def gripper():
+def gripper(*, ground=True):
     """Parallel jaws move along X. The inner faces start at ±60 mm."""
     rig = Rig(
         Camera((0.178, -0.29, 0.18), (0, 0, 0.020), fovy=30),
@@ -124,7 +124,8 @@ def gripper():
     )
     b = _Builder(rig)
     stage = b.part(4)
-    stage(Material((60, 70, 79), 0.7, 0.12, "stone"), (0, 0, -30), (2000, 2000, 20))
+    if ground:
+        stage(Material((60, 70, 79), 0.7, 0.12, "stone"), (0, 0, -30), (2000, 2000, 20))
     stage(INK, (0, 0, -11), (204, 115, 18), 3)
     stage(ALLOY, (0, 0, -2), (195, 92, 4), 1.1)
     for y in (-26, 26):

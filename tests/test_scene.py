@@ -59,3 +59,15 @@ def test_generic_task():
     rig = collision_rig(run, rg.Camera((0.1, -0.5, 0.15), (0.1, 0, 0)))
     motion.apply(rig, 8)
     assert motion.frames[8]["payload.body"][0, 3] > 0.095
+
+
+def test_scene_counts_include_repeated_meshes():
+    scene = rg.Scene()
+    block = rg.box((1, 1, 1))
+    for i in range(5):
+        scene.add(block, instance=i + 1)
+    cap = rg.cylinder(0.5, 0.25)
+    scene.add(cap, instance=6)
+    assert scene.mesh_count == 2
+    assert scene.part_count == 6
+    assert scene.triangle_count == 5 * block.triangles + cap.triangles

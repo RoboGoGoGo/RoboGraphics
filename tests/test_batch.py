@@ -80,3 +80,27 @@ def test_256_distinct_views():
         expected = 0.8 + (i * 256 + np.arange(len(frame.rgb))) * 0.003
         np.testing.assert_allclose(frame.depth[:, 15, 16], expected, atol=1e-6)
         np.testing.assert_array_equal(frame.rgb[0], r.rgb(scene, cams[i * 256]))
+
+
+def test_workbench_segments_and_motion():
+    rig, motion = demo("workbench")
+    renderer = rg.Renderer(320, 200, shadow_size=512)
+    bank = renderer.prepare_cameras(
+        [rig.camera, rg.Camera((0, 0, 0.42), (0, 0, 0), up=(0, 1, 0), fovy=28)]
+    )
+    initial = renderer.render_batch(rig.scene, bank)
+    motion.apply(rig, 16)
+    final = renderer.render_batch(rig.scene, bank)
+    for views in (initial.instance, final.instance):
+        assert set(range(1, 5)).issubset(np.unique(views[1]))
+        assert set(range(10, 50)).issubset(np.unique(views[0]))
+    assert (final.instance[1] != initial.instance[1]).sum() > 100
+    # A jaw can hide a drawer as it closes. Any newly occluded pixels should
+    # be nearer to the camera, while the rest of the storage keeps its IDs.
+    storage = initial.instance[0] >= 8
+    covered = storage & (initial.instance[0] != final.instance[0])
+    assert covered.any()
+    assert np.isin(final.instance[0][covered], [1, 2]).all()
+    assert (final.depth[0][covered] < initial.depth[0][covered]).all()
+    visible = storage & ~covered
+    np.testing.assert_array_equal(final.depth[0][visible], initial.depth[0][visible])

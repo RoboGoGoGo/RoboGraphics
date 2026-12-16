@@ -172,6 +172,21 @@ class Scene:
         self.light = light
         self._parts = {}
 
+    @property
+    def part_count(self):
+        """Number of mesh placements, including repeated parts."""
+        return sum(len(parts) for parts in self._parts.values())
+
+    @property
+    def mesh_count(self):
+        """Number of distinct mesh buffers in the scene layout."""
+        return len(self._parts)
+
+    @property
+    def triangle_count(self):
+        """Total triangles per pass before clipping, including every placement."""
+        return sum(mesh.triangles * len(parts) for mesh, parts in self._parts.items())
+
     def add(self, mesh, material=Material(), transform=None, *, instance):
         if not isinstance(mesh, Mesh):
             raise TypeError("Expected a Mesh")
