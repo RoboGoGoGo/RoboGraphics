@@ -234,14 +234,23 @@ policy_input = obs.rgb.permute(0, 3, 1, 2).float() / 255
 
 Use `rgb_only=True` to return a single RGB tensor. A single `Scene` with a list of cameras works too. Tensor fields have the same shapes, units and dtypes as batched NumPy output. To pass a result to another DLPack consumer, use the PyTorch tensor directly.
 
-Vulkan writes an exportable, device-local buffer. The renderer waits for completion, copies pixels on the GPU into PyTorch-owned storage and unpacks channels on the current CUDA stream. Results survive later captures. This synchronous path avoids host pixel readback. Poses still come from the CPU. Use one renderer per thread and keep capture outside CUDA graphs.
+Vulkan writes an exportable, device-local buffer. The renderer waits for completion, copies pixels on the GPU into PyTorch-owned storage and unpacks channels on the current CUDA stream. Results survive later captures. This synchronous path avoids host pixel readback. Use one renderer per thread and keep capture outside CUDA graphs.
+
+For live poses, pass a floating-point CUDA tensor of shape `(N, 4, 4)` as `transforms` on the renderer's GPU. Supply one matrix per placement in prepared world order. The renderer packs and copies matrices on the GPU. The finite-value check reads a single boolean on the host, and the CUDA and Vulkan queues synchronize before sharing buffers.
+
+[Run the CUDA pose example](examples/device_poses.py) with the RoboPhysics CUDA extra and CUDA-enabled PyTorch installed. It reuses the output of `CudaBoxes.transforms(out=poses)` across ten steps in 256 worlds.
+
+```sh
+python -m pip install "robophysics[cuda] @ git+https://github.com/RoboGoGoGo/RoboPhysics.git@d456cbcab4bb276525d2d55520295fc93eb66a66"
+python examples/device_poses.py
+```
 
 ## Use RoboPhysics
 
 Install the simulator separately to regenerate motion or supply controls from its viewer.
 
 ```sh
-python -m pip install "git+https://github.com/RoboGoGoGo/RoboPhysics.git@9819a9eb9e9be878c2f99042e6eaf8ae0605a5cd"
+python -m pip install "git+https://github.com/RoboGoGoGo/RoboPhysics.git@d456cbcab4bb276525d2d55520295fc93eb66a66"
 python -m robographics door --simulate --frame 16 --output fresh.npz
 ```
 

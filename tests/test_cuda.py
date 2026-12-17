@@ -80,3 +80,24 @@ def test_mismatched_adapter(torch_cuda, monkeypatch):
     )
     with pytest.raises(RuntimeError, match="same GPU"):
         rg.Renderer(32, 32, device="cuda")
+
+
+def test_device_transforms(torch_cuda):
+    r = rg.Renderer(65, 43, device="cuda", quality="training", culling=True)
+    s = rg.Scene()
+    s.add(rg.box((0.2, 0.25, 0.2)), instance=3)
+    w = rg.WorldBatch([s] * 275)
+    poses = torch_cuda.as_tensor(w.transforms(), device="cuda")
+    cam = rg.Camera((0, -1, 0), (0, 0, 0))
+    for delta in (0.1, -0.2, 0.5):
+        poses[:, 1, 3] = torch_cuda.arange(len(w), device="cuda") * 0.001 + delta
+        saved = r.render_tensor(w, cam, transforms=poses)
+        compare(saved, r.render_worlds(w, cam, transforms=poses.cpu().numpy()))
+        np.testing.assert_allclose(
+            saved.depth[:, 21, 32].cpu().numpy(), 0.875 + poses[:, 1, 3].cpu().numpy(), atol=2e-6
+        )
+    with pytest.raises(ValueError):
+        r.render_tensor(w, cam, transforms=poses[:1])
+    poses[0, 0, 0] = float("nan")
+    with pytest.raises(ValueError):
+        r.render_tensor(w, cam, transforms=poses)

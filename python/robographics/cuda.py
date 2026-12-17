@@ -59,6 +59,7 @@ def _release(driver, index, pointer, external, owner):
 class CudaOutput:
     def __init__(self, engine, width, height):
         self.width, self.height = width, height
+        self._source = None
         if not torch.cuda.is_available():
             raise RuntimeError("PyTorch cannot access CUDA")
         self.index = torch.cuda.current_device()
@@ -99,6 +100,41 @@ class CudaOutput:
             driver.cuDestroyExternalMemory(external)
             raise
         weakref.finalize(self, _release, driver, self.index, self.pointer, external, engine)
+
+    @torch.no_grad()
+    def prepare(self, worlds, transforms):
+        if (
+            not isinstance(transforms, torch.Tensor)
+            or transforms.device.index != self.index
+            or transforms.shape != (len(worlds._poses), 4, 4)
+            or not transforms.is_floating_point()
+        ):
+            raise ValueError("Expected CUDA poses (placements,4,4) on the renderer device")
+        with torch.cuda.device(self.index):
+            if torch.cuda.is_current_stream_capturing():
+                raise RuntimeError("Capture must run outside CUDA graphs")
+            if self._source is not worlds:
+                self._packed = torch.empty(
+                    worlds._rows.shape, device=self.index, dtype=torch.float32
+                )
+                self._packed[:, 16:].copy_(torch.from_numpy(worlds._rows[:, 16:]))
+                self._source = worlds
+            self._packed[:, :16].view(-1, 4, 4).copy_(transforms.transpose(1, 2))
+            if not torch.isfinite(self._packed).all():
+                raise ValueError("Nonfinite CUDA pose")
+
+    def upload(self, lo, hi):
+        with torch.cuda.device(self.index):
+            rows = self._packed[lo:hi]
+            if rows.nbytes > self.capacity:
+                raise ValueError("Reduce world count or use fewer mesh placements")
+            stream = torch.cuda.current_stream()
+            _check(
+                self.driver.cuMemcpyDtoDAsync_v2(
+                    self.pointer, rows.data_ptr(), rows.nbytes, stream.cuda_stream
+                )
+            )
+            stream.synchronize()
 
     def allocate(self, count, full):
         shape = (count, self.height, self.width)

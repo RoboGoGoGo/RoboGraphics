@@ -62,7 +62,9 @@ const FD: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags:
 
 pub struct Exchange {
     // The wgpu handle keeps the borrowed ash dispatch table and device alive.
-    _device: g::Device,
+    device: g::Device,
+    source: Option<g::Buffer>,
+    capacity: u64,
     raw: ash::Device,
     external: khr::external_memory_fd::Device,
     queue: u32,
@@ -74,11 +76,11 @@ pub struct Exchange {
 }
 
 impl Exchange {
-    pub fn new(device: &g::Device, bytes: u64) -> PyResult<Self> {
+    pub fn new(device: &g::Device, queue: &g::Queue, bytes: u64) -> PyResult<Self> {
         // SAFETY: all resources belong to this logical device. The partially
         // constructed owner cleans up on every error path.
         unsafe {
-            device.as_hal::<Vulkan, _, _>(|d| {
+            let mut exchange = device.as_hal::<Vulkan, _, _>(|d| {
                 let d = d.ok_or_else(|| err("expected Vulkan"))?;
                 let inst = d.shared_instance().raw_instance();
                 let physical = d.raw_physical_device();
@@ -92,7 +94,9 @@ impl Exchange {
                 inst.get_physical_device_external_buffer_properties(
                     physical,
                     &vk::PhysicalDeviceExternalBufferInfo::default()
-                        .usage(vk::BufferUsageFlags::TRANSFER_DST)
+                        .usage(
+                            vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC,
+                        )
                         .handle_type(FD),
                     &mut support,
                 );
@@ -108,14 +112,19 @@ impl Exchange {
                     .create_buffer(
                         &vk::BufferCreateInfo::default()
                             .size(bytes)
-                            .usage(vk::BufferUsageFlags::TRANSFER_DST)
+                            .usage(
+                                vk::BufferUsageFlags::TRANSFER_DST
+                                    | vk::BufferUsageFlags::TRANSFER_SRC,
+                            )
                             .push_next(&mut external),
                         None,
                     )
                     .map_err(err)?;
                 let req = raw.get_buffer_memory_requirements(buf);
                 let mut result = Self {
-                    _device: device.clone(),
+                    device: device.clone(),
+                    source: None,
+                    capacity: bytes,
                     raw: raw.clone(),
                     external: khr::external_memory_fd::Device::new(inst, raw),
                     queue: d.queue_family_index(),
@@ -146,9 +155,89 @@ impl Exchange {
                 result.allocation = raw.allocate_memory(&info, None).map_err(err)?;
                 raw.bind_buffer_memory(buf, result.allocation, 0)
                     .map_err(err)?;
-                Ok(result)
-            })
+                Ok::<_, pyo3::PyErr>(result)
+            })?;
+            // Initialize every byte before exposing the buffer to either API.
+            // Release ownership to CUDA for the first optional pose upload.
+            let mut cmd = device.create_command_encoder(&Default::default());
+            cmd.as_hal_mut::<Vulkan, _, _>(|encoder| {
+                let c = encoder.unwrap().raw_handle();
+                exchange
+                    .raw
+                    .cmd_fill_buffer(c, exchange.buffer, 0, bytes, 0);
+                let barrier = vk::BufferMemoryBarrier::default()
+                    .buffer(exchange.buffer)
+                    .size(vk::WHOLE_SIZE)
+                    .src_queue_family_index(exchange.queue)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+                exchange.raw.cmd_pipeline_barrier(
+                    c,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::ALL_COMMANDS,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[barrier],
+                    &[],
+                );
+            });
+            queue.submit([cmd.finish()]);
+            device.poll(g::Maintain::Wait);
+            exchange.released = true;
+            // SAFETY: this buffer was created and initialized above on the same
+            // device with transfer source and destination usage. wgpu now owns
+            // the buffer. Exchange still owns and frees the dedicated memory.
+            let handle = g::hal::vulkan::Device::buffer_from_raw(exchange.buffer);
+            exchange.source = Some(device.create_buffer_from_hal::<Vulkan>(
+                handle,
+                &g::BufferDescriptor {
+                    label: Some("CUDA pose upload"),
+                    size: bytes,
+                    usage: g::BufferUsages::COPY_SRC | g::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            ));
+            Ok(exchange)
         }
+    }
+
+    pub fn poses(
+        &mut self,
+        cmd: &mut g::CommandEncoder,
+        dst: &g::Buffer,
+        offset: u64,
+        bytes: u64,
+    ) -> PyResult<()> {
+        if !self.released || bytes > self.capacity {
+            return Err(err("Reduce the pose batch size"));
+        }
+        // SAFETY: CUDA finished writing before this call. Take ownership for
+        // the copy. The frame transfer below releases this allocation again.
+        unsafe {
+            cmd.as_hal_mut::<Vulkan, _, _>(|encoder| {
+                let c = encoder.unwrap().raw_handle();
+                let acquire = vk::BufferMemoryBarrier::default()
+                    .buffer(self.buffer)
+                    .size(vk::WHOLE_SIZE)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+                    .dst_queue_family_index(self.queue)
+                    .dst_access_mask(
+                        vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE,
+                    );
+                self.raw.cmd_pipeline_barrier(
+                    c,
+                    vk::PipelineStageFlags::ALL_COMMANDS,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[acquire],
+                    &[],
+                );
+            });
+        }
+        cmd.copy_buffer_to_buffer(self.source.as_ref().unwrap(), 0, dst, offset, bytes);
+        self.released = false;
+        Ok(())
     }
 
     pub fn export(&self) -> PyResult<(i32, u64, Vec<u8>)> {
@@ -267,10 +356,16 @@ impl Exchange {
 
 impl Drop for Exchange {
     fn drop(&mut self) {
-        // Every transfer is fenced before returning to Python. No wgpu object
-        // owns this allocation or the buffer bound to it.
+        // SAFETY: wait for wgpu to release its handle before freeing memory.
+        // A partially constructed exchange still owns the raw buffer.
         unsafe {
-            self.raw.destroy_buffer(self.buffer, None);
+            if let Some(source) = self.source.take() {
+                source.destroy();
+                drop(source);
+                self.device.poll(g::Maintain::Wait);
+            } else {
+                self.raw.destroy_buffer(self.buffer, None);
+            }
             self.raw.free_memory(self.allocation, None);
         }
     }

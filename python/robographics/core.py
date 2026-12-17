@@ -347,9 +347,12 @@ class WorldBatch:
         """Snapshot of flat world, mesh, instance order. Pass a modified copy to render_worlds."""
         return np.asarray(self._poses, dtype="<f4")
 
-    def _update(self, transforms):
+    def _validate(self):
         if any(s._revision != n for s, n in zip(self.scenes, self._sizes, strict=True)):
             raise ValueError("Scene geometry changed. Call prepare_worlds again")
+
+    def _update(self, transforms):
+        self._validate()
         poses = self.transforms() if transforms is None else np.asarray(transforms, dtype="<f4")
         if poses.shape != (len(self._poses), 4, 4):
             raise ValueError("Expected one 4x4 transform per mesh placement")
@@ -438,7 +441,7 @@ class Renderer:
             self._active = worlds
         return worlds
 
-    def _inputs(self, source, cameras, transforms):
+    def _inputs(self, source, cameras, transforms, *, tensor=False):
         worlds = self._activate(source)
         cameras = self.prepare_cameras([cameras] if isinstance(cameras, Camera) else cameras)
         if len(worlds) > 1 and len(cameras) not in (1, len(worlds)):
@@ -459,12 +462,22 @@ class Renderer:
             row[..., 43] = light.intensity
         if not np.isfinite(uniforms).all():
             raise ValueError("Nonfinite light")
-        worlds._update(transforms)
+        device_poses = tensor and getattr(transforms, "is_cuda", False)
+        if device_poses:
+            worlds._validate()
+            self._cuda.prepare(worlds, transforms)
+        else:
+            worlds._update(transforms)
         for start in range(0, count, self.max_batch_size):
             stop = min(count, start + self.max_batch_size)
             a, b = (start, stop) if len(worlds) > 1 else (0, 1)
-            rows = worlds._rows[worlds._offsets[a] : worlds._offsets[b]]
-            yield count, start, stop, uniforms[start:stop].tobytes(), rows.tobytes(), a
+            lo, hi = worlds._offsets[a], worlds._offsets[b]
+            if device_poses:
+                self._cuda.upload(lo, hi)
+                rows = b""
+            else:
+                rows = worlds._rows[lo:hi].tobytes()
+            yield count, start, stop, uniforms[start:stop].tobytes(), rows, a
 
     def _capture(self, source, cameras, full, transforms=None):
         output = None
@@ -498,7 +511,9 @@ class Renderer:
         if self._cuda is None:
             raise RuntimeError("Create Renderer with device='cuda' for tensor output")
         full = not rgb_only
-        for total, start, stop, uniforms, rows, first in self._inputs(source, cameras, transforms):
+        for total, start, stop, uniforms, rows, first in self._inputs(
+            source, cameras, transforms, tensor=True
+        ):
             if start == 0:
                 output = self._cuda.allocate(total, full)
             self._gpu.render(uniforms, rows, full, first, True)

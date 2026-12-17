@@ -320,7 +320,11 @@ impl Engine {
                 * u64::from(height)
                 * u64::from(targets::limit(width, height))
                 * 16;
-            Some(interop::Exchange::new(&device, size)?)
+            Some(interop::Exchange::new(
+                &device,
+                &queue,
+                size.max(32 * 1024 * 1024),
+            )?)
         } else {
             None
         };
@@ -509,16 +513,34 @@ impl Engine {
             .ok_or_else(|| PyValueError::new_err("Upload a scene first"))?;
         let independent = model.draws.len() > 1;
         let end = first.saturating_add(if independent { count } else { 1 });
-        if end > model.draws.len() || instances.len() != model.offsets[end] - model.offsets[first] {
+        let from_cuda = instances.is_empty() && tensor;
+        if end > model.draws.len()
+            || (!from_cuda && instances.len() != model.offsets[end] - model.offsets[first])
+        {
             return Err(PyValueError::new_err(
                 "Unexpected camera or instance buffer size",
             ));
         }
         let start = Instant::now();
 
-        self.queue
-            .write_buffer(&model.instances, model.offsets[first] as u64, instances);
         let mut cmd = self.device.create_command_encoder(&Default::default());
+        if from_cuda {
+            #[cfg(target_os = "linux")]
+            self.exchange
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("CUDA not enabled"))?
+                .poses(
+                    &mut cmd,
+                    &model.instances,
+                    model.offsets[first] as u64,
+                    (model.offsets[end] - model.offsets[first]) as u64,
+                )?;
+            #[cfg(not(target_os = "linux"))]
+            return Err(PyRuntimeError::new_err("CUDA not enabled"));
+        } else {
+            self.queue
+                .write_buffer(&model.instances, model.offsets[first] as u64, instances);
+        }
         if let Some(cull) = &mut model.culling {
             let spans: Vec<_> = (0..count)
                 .map(|layer| {
