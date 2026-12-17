@@ -10,8 +10,10 @@ fn err(e: impl std::fmt::Display) -> pyo3::PyErr {
     PyRuntimeError::new_err(format!("Vulkan CUDA interop: {e}"))
 }
 
-pub fn open(adapter: &g::Adapter) -> PyResult<(g::Device, g::Queue)> {
-    let desc = g::DeviceDescriptor::default();
+pub fn open(
+    adapter: &g::Adapter,
+    desc: &g::DeviceDescriptor<'_>,
+) -> PyResult<(g::Device, g::Queue)> {
     // SAFETY: use the same adapter, features, queue and required extensions
     // as the normal wgpu-hal device, adding external_memory_fd.
     unsafe {
@@ -51,7 +53,7 @@ pub fn open(adapter: &g::Adapter) -> PyResult<(g::Device, g::Queue)> {
             .map_err(err)
         })?;
         adapter
-            .create_device_from_hal::<Vulkan>(hal, &desc, None)
+            .create_device_from_hal::<Vulkan>(hal, desc, None)
             .map_err(err)
     }
 }

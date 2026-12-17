@@ -1,5 +1,6 @@
 //! Persistent headless renderer. Positions and normals are local to each mesh.
 //! Instances carry rigid transforms, reflectance, surface parameters and object IDs.
+mod cull;
 #[cfg(target_os = "linux")]
 mod interop;
 mod surfaces;
@@ -37,6 +38,7 @@ struct Model {
     draws: Vec<Vec<Draw>>,
     offsets: Vec<usize>,
     surfaces: Option<surfaces::Surfaces>,
+    culling: Option<cull::Culling>,
 }
 
 #[pyclass]
@@ -210,6 +212,7 @@ impl Engine {
         shadow_size: u32,
         training: bool,
         cuda: bool,
+        culling: bool,
     ) -> PyResult<Self> {
         if width == 0
             || height == 0
@@ -235,17 +238,31 @@ impl Engine {
             )
         })?;
         let info = adapter.get_info();
+        let features = if culling {
+            g::Features::MULTI_DRAW_INDIRECT | g::Features::INDIRECT_FIRST_INSTANCE
+        } else {
+            g::Features::empty()
+        };
+        if !adapter.features().contains(features) {
+            return Err(PyRuntimeError::new_err(
+                "GPU culling needs multi-draw indirect and indirect first instance",
+            ));
+        }
+        let desc = g::DeviceDescriptor {
+            required_features: features,
+            ..Default::default()
+        };
         let (device, queue) = if cuda {
             #[cfg(target_os = "linux")]
             {
-                interop::open(&adapter)?
+                interop::open(&adapter, &desc)?
             }
             #[cfg(not(target_os = "linux"))]
             {
                 return Err(PyRuntimeError::new_err("CUDA interop requires Linux"));
             }
         } else {
-            pollster::block_on(adapter.request_device(&g::DeviceDescriptor::default(), None))
+            pollster::block_on(adapter.request_device(&desc, None))
                 .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
         };
         device.push_error_scope(g::ErrorFilter::Validation);
@@ -258,7 +275,7 @@ impl Engine {
         let camera = device.create_buffer(&g::BufferDescriptor {
             label: Some("camera and light"),
             size: UNIFORM_STRIDE * u64::from(MAX_VIEWS),
-            usage: g::BufferUsages::UNIFORM | g::BufferUsages::COPY_DST,
+            usage: g::BufferUsages::UNIFORM | g::BufferUsages::COPY_DST | g::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
         let extent = g::Extent3d {
@@ -343,7 +360,7 @@ impl Engine {
     fn upload(
         &mut self,
         vertices: &[u8],
-        counts: Vec<(u32, usize)>,
+        counts: Vec<(u32, usize, u32)>,
         uv: &[u8],
         maps: Vec<surfaces::Maps<'_>>,
         worlds: Vec<Vec<(usize, u32)>>,
@@ -351,7 +368,12 @@ impl Engine {
         let (mut v, mut i) = (0u32, 0u32);
         let invalid = || PyValueError::new_err("Invalid mesh or instance counts");
         let mut meshes = Vec::new();
-        for (n, material) in counts {
+        let cull = self
+            .device
+            .features()
+            .contains(g::Features::MULTI_DRAW_INDIRECT);
+        let mut bounds = std::collections::HashMap::new();
+        for (n, material, extra) in counts {
             if n == 0 || n % 3 != 0 {
                 return Err(invalid());
             }
@@ -360,7 +382,20 @@ impl Engine {
                 return Err(invalid());
             }
             meshes.push((v..end, material));
-            v = end;
+            let last = end.checked_add(extra).ok_or_else(invalid)?;
+            if extra % 3 != 0 || last as usize * 24 > vertices.len() {
+                return Err(invalid());
+            }
+            if cull {
+                bounds.insert(
+                    v,
+                    (
+                        cull::limits(&vertices[v as usize * 24..last as usize * 24]),
+                        extra,
+                    ),
+                );
+            }
+            v = last;
         }
         let mut draws = Vec::new();
         let mut offsets = vec![0];
@@ -426,10 +461,22 @@ impl Engine {
         let instances = self.device.create_buffer(&g::BufferDescriptor {
             label: Some("instance data"),
             size,
-            usage: g::BufferUsages::VERTEX | g::BufferUsages::COPY_DST,
+            usage: g::BufferUsages::VERTEX | g::BufferUsages::COPY_DST | g::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+        let culling = if cull {
+            Some(cull::Culling::new(
+                &self.device,
+                &self.camera,
+                &instances,
+                &draws,
+                &bounds,
+            )?)
+        } else {
+            None
+        };
         self.model = Some(Model {
+            culling,
             vertices,
             instances,
             draws,
@@ -458,7 +505,7 @@ impl Engine {
         self.reserve(count as u32);
         let model = self
             .model
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| PyValueError::new_err("Upload a scene first"))?;
         let independent = model.draws.len() > 1;
         let end = first.saturating_add(if independent { count } else { 1 });
@@ -468,10 +515,33 @@ impl Engine {
             ));
         }
         let start = Instant::now();
-        self.queue.write_buffer(&self.camera, 0, camera);
+
         self.queue
             .write_buffer(&model.instances, model.offsets[first] as u64, instances);
         let mut cmd = self.device.create_command_encoder(&Default::default());
+        if let Some(cull) = &mut model.culling {
+            let spans: Vec<_> = (0..count)
+                .map(|layer| {
+                    let w = if independent { first + layer } else { 0 };
+                    (
+                        model.offsets[w] / 96,
+                        (model.offsets[w + 1] - model.offsets[w]) / 96,
+                    )
+                })
+                .collect();
+            let mut uniforms = camera.to_vec();
+            cull.encode(
+                &self.device,
+                &mut cmd,
+                &self.camera,
+                &model.instances,
+                &spans,
+                &mut uniforms,
+            )?;
+            self.queue.write_buffer(&self.camera, 0, &uniforms);
+        } else {
+            self.queue.write_buffer(&self.camera, 0, camera);
+        }
         // A single scene shares one shadow map across views. Independent
         // worlds overwrite it just before the corresponding color pass.
         for layer in 0..count {
@@ -531,7 +601,17 @@ impl Engine {
                             current = Some(*material);
                         }
                     }
-                    pass.draw(vertices.clone(), instances.clone())
+                    if let Some(cull) = model.culling.as_ref().filter(|_| !shadow) {
+                        let index = cull.starts[layer] + instances.start
+                            - (model.offsets[world] / 96) as u32;
+                        pass.multi_draw_indirect(
+                            &cull.commands,
+                            16 * u64::from(index),
+                            instances.end - instances.start,
+                        );
+                    } else {
+                        pass.draw(vertices.clone(), instances.clone())
+                    }
                 }
             }
         }

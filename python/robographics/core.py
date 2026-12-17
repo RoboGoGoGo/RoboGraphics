@@ -216,6 +216,22 @@ class Mesh:
             self._surface = (coords[f].tobytes(), (_image(texture), _image(metallic_roughness)))
         self._data = data.tobytes()
         self.triangles = len(f)
+        self._coarse = None
+
+    def with_lod(self, coarse):
+        """Return a mesh with an untextured lower triangle count alternative."""
+        from copy import copy
+
+        if (
+            not isinstance(coarse, Mesh)
+            or coarse.triangles >= self.triangles
+            or coarse._surface
+            or self._surface
+        ):
+            raise ValueError("LOD requires a simpler untextured mesh")
+        result = copy(self)
+        result._coarse = coarse._data
+        return result
 
 
 class Scene:
@@ -298,26 +314,26 @@ class WorldBatch:
         for scene in self.scenes:
             draws = []
             for mesh, group in scene._parts.items():
-                index = meshes.setdefault((mesh._data, mesh._surface), len(meshes))
+                index = meshes.setdefault((mesh._data, mesh._surface, mesh._coarse), len(meshes))
                 draws.append((index, len(group)))
                 parts.extend(group)
             self._draws.append(draws)
             self._offsets.append(len(parts))
-        self._vertices = tuple(v for v, _ in meshes)
+        self._vertices = tuple(v + (coarse or b"") for v, _, coarse in meshes)
         self._counts = []
         maps = {}
         uv = []
-        textured = any(surface is not None for _, surface in meshes)
-        for data, surface in meshes:
+        textured = any(surface is not None for _, surface, _ in meshes)
+        for data, surface, coarse in meshes:
             n = len(data) // 24
             index = 0
             if textured:
                 coords, images = (
                     surface if surface is not None else (bytes(n * 8), (_WHITE, _WHITE))
                 )
-                uv.append(coords)
+                uv.append(coords + bytes(len(coarse or b"") // 3))
                 index = maps.setdefault(images, len(maps))
-            self._counts.append((n, index))
+            self._counts.append((n, index, len(coarse or b"") // 24))
         self._uv = b"".join(uv)
         self._maps = list(maps)
         self._poses = [part[0] for part in parts]
@@ -345,14 +361,32 @@ class WorldBatch:
 class Renderer:
     """GPU resources stay allocated across calls. Use one renderer per rendering thread."""
 
-    def __init__(self, width=640, height=480, *, shadow_size=1024, quality="studio", device="auto"):
+    def __init__(
+        self,
+        width=640,
+        height=480,
+        *,
+        shadow_size=1024,
+        quality="studio",
+        device="auto",
+        culling=False,
+        lod_pixels=0,
+    ):
         if quality not in ("training", "studio"):
             raise ValueError("Expected quality 'training' or 'studio'")
         self._training = quality == "training"
         if device not in ("auto", "cuda"):
             raise ValueError("Expected device 'auto' or 'cuda'")
+        if not 0 <= lod_pixels < np.inf:
+            raise ValueError("Expected a nonnegative LOD threshold")
+        self._lod_pixels = lod_pixels
         self._gpu = Engine(
-            width, height, 64 if self._training else shadow_size, self._training, device == "cuda"
+            width,
+            height,
+            64 if self._training else shadow_size,
+            self._training,
+            device == "cuda",
+            bool(culling or lod_pixels),
         )
         self._cuda = None
         if device == "cuda":
@@ -411,6 +445,7 @@ class Renderer:
             raise ValueError("Expected one shared camera or one camera per world")
         count = max(len(worlds), len(cameras))
         uniforms = np.broadcast_to(cameras._rows, (count, 64)).copy()
+        uniforms[:, 62:64] = [self._lod_pixels, self.height]
         last = None
         for i, scene in enumerate(worlds.scenes):
             light = scene.light

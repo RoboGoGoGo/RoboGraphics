@@ -82,6 +82,25 @@ Reuse the renderer, scene and meshes. Repeated references to one `Mesh` share a 
 - `Material` takes sRGB values in 0–255, roughness in 0.05–1 and metallic fraction in 0–1. Finishes include `plain`, `oak`, `oak_cross`, `brushed` and `stone`.
 - The shaders use a GGX lighting model, procedural studio reflections, tone mapping and a filtered directional shadow map. Set the light target and radius to cover the interaction area.
 
+## GPU visibility and detail
+
+Use `Renderer(320, 240, culling=True)` on adapters with multi-draw indirect and indirect first-instance support. A compute shader tests transformed mesh bounds against each camera frustum, then writes draw commands in placement order. Studio shadows retain full geometry, including off-camera casters. Small dense scenes can use the default direct path.
+
+```python
+import robographics as rg
+
+scene = rg.Scene()
+mesh = rg.sphere(0.1, 48).with_lod(rg.sphere(0.1, 12))
+scene.add(mesh, instance=1)
+camera = rg.Camera((0, -3, 1), (0, 0, 0))
+renderer = rg.Renderer(320, 240, lod_pixels=32)
+frame = renderer.render(scene, camera)
+```
+
+A positive `lod_pixels` enables culling and chooses the simpler untextured mesh when its projected bounds fit below the vertical pixel threshold. This can change silhouettes, depth and normals. Leave the threshold at zero for full-detail sensors. The geometry buffers store both meshes.
+
+Run `python examples/visibility.py` to compare the paths. In one 1,024-sphere grid on an RTX A6000 at 320 × 240, training RGB medians over 30 frames were 0.63 ms direct, 0.46 ms culled and 0.49 ms culled with a 40-pixel threshold. Culling alone preserved all four channels exactly. This narrow view favors culling.
+
 ## Import models
 
 [![An imported machine vision camera with cooling fins, a textured nameplate and a recessed lens](docs/sensor.jpg)](docs/sensor.glb)
