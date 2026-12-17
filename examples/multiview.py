@@ -1,4 +1,4 @@
-"""Compare repeated single views with the same ordered camera set submitted in one batch."""
+"""Compare repeated single views with the same ordered camera set in a batched call."""
 
 import argparse
 import json
@@ -65,10 +65,12 @@ def main():
     parser.add_argument("--profile", action="store_true", help="Fence stages for separate timings")
     args = parser.parse_args()
     r = Renderer(args.width, args.height)
-    if not 1 <= args.views <= r.max_batch_size or args.steps < 1:
-        parser.error(f"Choose 1 to {r.max_batch_size} views and a positive step count")
+    if args.views < 1 or args.steps < 1:
+        parser.error("Choose positive view and step counts")
     if args.chunk is not None and not 1 <= args.chunk <= args.views:
         parser.error("Choose a chunk size between one and the number of views")
+    if args.profile and args.views > r.max_batch_size:
+        parser.error("Stage profiling requires a camera set that fits in one submission")
     r._gpu.profile = args.profile
     rig, motion = demo(args.name)
     views = cameras(rig.camera, args.views)

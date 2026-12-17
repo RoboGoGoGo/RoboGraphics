@@ -2,6 +2,7 @@
 //! Instances carry rigid transforms, reflectance, surface parameters and object IDs.
 #[cfg(target_os = "linux")]
 mod interop;
+mod surfaces;
 mod targets;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -28,13 +29,14 @@ type Planes<'py> = (
     Bound<'py, PyBytes>,
 );
 
-type Draw = (std::ops::Range<u32>, std::ops::Range<u32>);
+type Draw = (std::ops::Range<u32>, std::ops::Range<u32>, usize);
 
 struct Model {
     vertices: g::Buffer,
     instances: g::Buffer,
     draws: Vec<Vec<Draw>>,
     offsets: Vec<usize>,
+    surfaces: Option<surfaces::Surfaces>,
 }
 
 #[pyclass]
@@ -48,6 +50,7 @@ struct Engine {
     device: g::Device,
     queue: g::Queue,
     camera: g::Buffer,
+    shader: g::ShaderModule,
     shadow: g::RenderPipeline,
     color: g::RenderPipeline,
     shadow_bind: Vec<g::BindGroup>,
@@ -64,7 +67,12 @@ struct Engine {
     exchange: Option<interop::Exchange>,
 }
 
-fn pipeline(device: &g::Device, code: &g::ShaderModule, shadow: bool) -> g::RenderPipeline {
+fn pipeline(
+    device: &g::Device,
+    code: &g::ShaderModule,
+    shadow: bool,
+    textured: bool,
+) -> g::RenderPipeline {
     let targets = OUTPUTS.map(|format| {
         Some(g::ColorTargetState {
             format,
@@ -77,7 +85,12 @@ fn pipeline(device: &g::Device, code: &g::ShaderModule, shadow: bool) -> g::Rend
         layout: None,
         vertex: g::VertexState {
             module: code,
-            entry_point: Some(if shadow { "light_vertex" } else { "vertex" }),
+            entry_point: Some(match (shadow, textured) {
+                (true, true) => "mask_vertex",
+                (true, false) => "light_vertex",
+                (false, true) => "textured_vertex",
+                (false, false) => "vertex",
+            }),
             buffers: &[
                 g::VertexBufferLayout {
                     array_stride: 24,
@@ -89,7 +102,12 @@ fn pipeline(device: &g::Device, code: &g::ShaderModule, shadow: bool) -> g::Rend
                     step_mode: g::VertexStepMode::Instance,
                     attributes: &INST,
                 },
-            ],
+                g::VertexBufferLayout {
+                    array_stride: 8,
+                    step_mode: g::VertexStepMode::Vertex,
+                    attributes: &g::vertex_attr_array![8=>Float32x2],
+                },
+            ][..if textured { 3 } else { 2 }],
             compilation_options: Default::default(),
         },
         primitive: Default::default(),
@@ -109,13 +127,19 @@ fn pipeline(device: &g::Device, code: &g::ShaderModule, shadow: bool) -> g::Rend
             },
         }),
         multisample: Default::default(),
-        fragment: if shadow {
+        fragment: if shadow && !textured {
             None
         } else {
             Some(g::FragmentState {
                 module: code,
-                entry_point: Some("fragment"),
-                targets: &targets,
+                entry_point: Some(if shadow {
+                    "mask_fragment"
+                } else if textured {
+                    "textured_fragment"
+                } else {
+                    "fragment"
+                }),
+                targets: if shadow { &[] } else { &targets },
                 compilation_options: Default::default(),
             })
         },
@@ -226,8 +250,8 @@ impl Engine {
         };
         device.push_error_scope(g::ErrorFilter::Validation);
         let code = device.create_shader_module(g::include_wgsl!("render.wgsl"));
-        let shadow = pipeline(&device, &code, true);
-        let color = pipeline(&device, &code, false);
+        let shadow = pipeline(&device, &code, true, false);
+        let color = pipeline(&device, &code, false, false);
         if let Some(err) = pollster::block_on(device.pop_error_scope()) {
             return Err(PyRuntimeError::new_err(err.to_string()));
         }
@@ -290,6 +314,7 @@ impl Engine {
             device,
             queue,
             camera,
+            shader: code,
             shadow,
             color,
             shadow_bind: Vec::new(),
@@ -318,18 +343,23 @@ impl Engine {
     fn upload(
         &mut self,
         vertices: &[u8],
-        counts: Vec<u32>,
+        counts: Vec<(u32, usize)>,
+        uv: &[u8],
+        maps: Vec<surfaces::Maps<'_>>,
         worlds: Vec<Vec<(usize, u32)>>,
     ) -> PyResult<()> {
         let (mut v, mut i) = (0u32, 0u32);
         let invalid = || PyValueError::new_err("Invalid mesh or instance counts");
         let mut meshes = Vec::new();
-        for n in counts {
+        for (n, material) in counts {
             if n == 0 || n % 3 != 0 {
                 return Err(invalid());
             }
             let end = v.checked_add(n).ok_or_else(invalid)?;
-            meshes.push(v..end);
+            if material >= maps.len().max(1) {
+                return Err(invalid());
+            }
+            meshes.push((v..end, material));
             v = end;
         }
         let mut draws = Vec::new();
@@ -344,7 +374,8 @@ impl Engine {
                     return Err(invalid());
                 }
                 let last = i.checked_add(n).ok_or_else(invalid)?;
-                ranges.push((meshes.get(mesh).ok_or_else(invalid)?.clone(), i..last));
+                let (vertices, material) = meshes.get(mesh).ok_or_else(invalid)?;
+                ranges.push((vertices.clone(), i..last, *material));
                 i = last;
             }
             draws.push(ranges);
@@ -359,6 +390,31 @@ impl Engine {
             || vertices.len() as u64 > limit
         {
             return Err(invalid());
+        }
+        let textured = !maps.is_empty();
+        if textured && uv.len() != v as usize * 8 {
+            return Err(invalid());
+        }
+        let switch = textured != self.model.as_ref().is_some_and(|m| m.surfaces.is_some());
+        let pair = switch.then(|| {
+            (
+                pipeline(&self.device, &self.shader, false, textured),
+                pipeline(&self.device, &self.shader, true, textured),
+            )
+        });
+        let (color, shadow) = pair
+            .as_ref()
+            .map_or((&self.color, &self.shadow), |(c, s)| (c, s));
+        let surfaces = if textured {
+            Some(self.surfaces(uv, maps, color, shadow)?)
+        } else {
+            None
+        };
+        if let Some((color, shadow)) = pair {
+            self.color = color;
+            self.shadow = shadow;
+            self.shadow_bind.clear();
+            self.color_bind.clear();
         }
         let vertices = self
             .device
@@ -378,6 +434,7 @@ impl Engine {
             instances,
             draws,
             offsets,
+            surfaces,
         });
         Ok(())
     }
@@ -463,7 +520,17 @@ impl Engine {
                 );
                 pass.set_vertex_buffer(0, model.vertices.slice(..));
                 pass.set_vertex_buffer(1, model.instances.slice(..));
-                for (vertices, instances) in &model.draws[world] {
+                if let Some(s) = &model.surfaces {
+                    pass.set_vertex_buffer(2, s.uv.slice(..));
+                }
+                let mut current = None;
+                for (vertices, instances, material) in &model.draws[world] {
+                    if let Some(s) = &model.surfaces {
+                        if current != Some(*material) {
+                            pass.set_bind_group(1, &s.groups[*material][usize::from(shadow)], &[]);
+                            current = Some(*material);
+                        }
+                    }
                     pass.draw(vertices.clone(), instances.clone())
                 }
             }

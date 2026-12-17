@@ -60,6 +60,8 @@ class Camera:
     near: float = 0.005
     far: float = 100.0
     exposure: float = 1.0
+    intrinsics: tuple | None = None
+    ortho_height: float | None = None
 
     def matrix(self, width, height):
         """Return world to WebGPU clip coordinates, with positive axial depth."""
@@ -69,11 +71,33 @@ class Camera:
             raise ValueError("Invalid camera frustum or exposure")
         eye = _vector(self.eye)
         f = unit(_vector(self.target) - eye)
-        fy = 1 / np.tan(np.deg2rad(self.fovy / 2))
-        z = self.far / (self.far - self.near)
-        projection = np.array(
-            [[fy * height / width, 0, 0, 0], [0, fy, 0, 0], [0, 0, z, -self.near * z], [0, 0, 1, 0]]
-        )
+        if self.ortho_height is not None:
+            if self.intrinsics is not None or not 0 < self.ortho_height < np.inf:
+                raise ValueError("Use a positive orthographic height without intrinsics")
+            sy = 2 / self.ortho_height
+            z = 1 / (self.far - self.near)
+            projection = np.array(
+                [
+                    [sy * height / width, 0, 0, 0],
+                    [0, sy, 0, 0],
+                    [0, 0, z, -self.near * z],
+                    [0, 0, 0, 1],
+                ]
+            )
+        else:
+            sy = 1 / np.tan(np.deg2rad(self.fovy / 2))
+            sx, dx, dy = sy * height / width, 0, 0
+            if self.intrinsics is not None:
+                values = np.asarray(self.intrinsics, dtype=float)
+                if values.shape != (4,) or not np.isfinite(values).all() or min(values[:2]) <= 0:
+                    raise ValueError("Expected (fx, fy, cx, cy) with positive focal lengths")
+                fx, fy, cx, cy = values
+                sx, sy = 2 * fx / width, 2 * fy / height
+                dx, dy = 2 * (cx + 0.5) / width - 1, 1 - 2 * (cy + 0.5) / height
+            z = self.far / (self.far - self.near)
+            projection = np.array(
+                [[sx, 0, dx, 0], [0, sy, dy, 0], [0, 0, z, -self.near * z], [0, 0, 1, 0]]
+            )
         return projection @ _view(eye, f, self.up)
 
 
@@ -129,10 +153,33 @@ class Material:
         ]
 
 
+_WHITE = (1, 1, bytes([255] * 4))
+
+
+def _image(value):
+    if value is None:
+        return _WHITE
+    pixels = np.asarray(value)
+    if (
+        pixels.ndim != 3
+        or pixels.shape[2] not in (3, 4)
+        or pixels.dtype != np.uint8
+        or min(pixels.shape[:2]) < 1
+        or max(pixels.shape[:2]) > 8192
+    ):
+        raise ValueError("Expected a uint8 RGB or RGBA texture up to 8192 pixels per side")
+    if pixels.shape[2] == 3:
+        pixels = np.pad(pixels, ((0, 0), (0, 0), (0, 1)), constant_values=255)
+    h, w = pixels.shape[:2]
+    return w, h, pixels.tobytes()
+
+
 class Mesh:
     """Immutable triangle list with per-corner normals. Reuse the object for instancing."""
 
-    def __init__(self, vertices, faces, normals=None):
+    def __init__(
+        self, vertices, faces, normals=None, *, uv=None, texture=None, metallic_roughness=None
+    ):
         p = np.asarray(vertices, dtype=float)
         f = np.asarray(faces)
         if (
@@ -161,6 +208,12 @@ class Mesh:
         data = np.concatenate([corners, n / lengths], axis=-1).reshape(-1, 6).astype("<f4")
         if not np.isfinite(data).all():
             raise ValueError("Nonfinite vertex data")
+        self._surface = None
+        if uv is not None or texture is not None or metallic_roughness is not None:
+            coords = np.asarray(uv, dtype="<f4")
+            if coords.shape != (len(p), 2) or not np.isfinite(coords).all():
+                raise ValueError("Texture mapping requires finite N x 2 UV coordinates")
+            self._surface = (coords[f].tobytes(), (_image(texture), _image(metallic_roughness)))
         self._data = data.tobytes()
         self.triangles = len(f)
 
@@ -245,12 +298,28 @@ class WorldBatch:
         for scene in self.scenes:
             draws = []
             for mesh, group in scene._parts.items():
-                index = meshes.setdefault(mesh._data, len(meshes))
+                index = meshes.setdefault((mesh._data, mesh._surface), len(meshes))
                 draws.append((index, len(group)))
                 parts.extend(group)
             self._draws.append(draws)
             self._offsets.append(len(parts))
-        self._vertices = tuple(meshes)
+        self._vertices = tuple(v for v, _ in meshes)
+        self._counts = []
+        maps = {}
+        uv = []
+        textured = any(surface is not None for _, surface in meshes)
+        for data, surface in meshes:
+            n = len(data) // 24
+            index = 0
+            if textured:
+                coords, images = (
+                    surface if surface is not None else (bytes(n * 8), (_WHITE, _WHITE))
+                )
+                uv.append(coords)
+                index = maps.setdefault(images, len(maps))
+            self._counts.append((n, index))
+        self._uv = b"".join(uv)
+        self._maps = list(maps)
         self._poses = [part[0] for part in parts]
         self._rows = np.empty((len(parts), 24), dtype="<f4")
         self._rows[:, 16:] = [part[1] for part in parts]
@@ -330,7 +399,7 @@ class Renderer:
             raise TypeError("Expected a Scene or prepared WorldBatch")
         if self._active is not worlds:
             self._gpu.upload(
-                b"".join(worlds._vertices), [len(v) // 24 for v in worlds._vertices], worlds._draws
+                b"".join(worlds._vertices), worlds._counts, worlds._uv, worlds._maps, worlds._draws
             )
             self._active = worlds
         return worlds

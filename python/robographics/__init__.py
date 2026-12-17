@@ -1,5 +1,6 @@
 """RoboGraphics, a headless GPU renderer for robotics."""
 
+from .assets import Asset, load_asset
 from .core import (
     Camera,
     CameraBatch,
@@ -15,6 +16,7 @@ from .core import (
 from .shapes import box, cylinder, sphere
 
 __all__ = [
+    "Asset",
     "Camera",
     "CameraBatch",
     "Frame",
@@ -26,6 +28,7 @@ __all__ = [
     "WorldBatch",
     "box",
     "cylinder",
+    "load_asset",
     "pose",
     "sphere",
 ]

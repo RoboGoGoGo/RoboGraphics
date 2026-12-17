@@ -37,7 +37,7 @@ fn rotate(v: Vertex) -> mat3x3f {
     return camera.light_view * vec4f(rotate(v) * v.p + v.center.xyz, 1.);
 }
 
-@vertex fn vertex(v: Vertex) -> Varying {
+fn to_camera(v: Vertex) -> Varying {
     var o: Varying;
     o.world = rotate(v) * v.p + v.center.xyz;
     o.clip = camera.view * vec4f(o.world, 1.);
@@ -108,8 +108,14 @@ struct Frame {
     @location(3) normal:vec4f,
 }
 
+@vertex fn vertex(v:Vertex) -> Varying {return to_camera(v);}
+
 @fragment fn fragment(v: Varying) -> Frame {
-    let view = normalize(camera.eye.xyz - v.world);
+    return shade(v,vec3f(1.),vec2f(1.));
+}
+
+fn shade(v: Varying, albedo:vec3f, params:vec2f) -> Frame {
+    let view = select(normalize(camera.eye.xyz - v.world),-camera.forward.xyz,camera.view[3][3]==1. && all(vec3f(camera.view[0][3],camera.view[1][3],camera.view[2][3])==vec3f(0.)));
     var n = normalize(v.normal);
     if (dot(n,view)<0.) {n = -n;}
     let l = camera.sun.xyz;
@@ -118,9 +124,9 @@ struct Frame {
     let nv = max(.001,dot(n,view));
     let nh = max(0.,dot(n,h));
     let vh = clamp(dot(view,h),0.,1.);
-    let rough = v.surface.x;
-    let metal = v.surface.y;
-    let base = v.paint.xyz * grain(v.local,v.surface.z,v.surface.w);
+    let rough = max(.05,v.surface.x*params.x);
+    let metal = v.surface.y*params.y;
+    let base = albedo * v.paint.xyz * grain(v.local,v.surface.z,v.surface.w);
     let f0 = mix(vec3f(.04),base,metal);
     // Cook-Torrance BRDF with GGX distribution and Schlick masking and Fresnel.
     let a = rough*rough;
@@ -145,4 +151,44 @@ struct Frame {
     out.id = u32(v.paint.w);
     out.normal = vec4f(n*.5+.5,1.);
     return out;
+}
+
+
+@group(1) @binding(0) var albedo_map: texture_2d<f32>;
+@group(1) @binding(1) var surface_sampler: sampler;
+@group(1) @binding(2) var properties_map: texture_2d<f32>;
+
+struct Textured {
+    @builtin(position) clip: vec4f,
+    @location(0) world: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) local: vec3f,
+    @location(3) @interpolate(flat) paint: vec4f,
+    @location(4) @interpolate(flat) surface: vec4f,
+    @location(5) uv: vec2f,
+}
+
+@vertex fn textured_vertex(v:Vertex,@location(8) uv:vec2f) -> Textured {
+    let o=to_camera(v);
+    return Textured(o.clip,o.world,o.normal,o.local,o.paint,o.surface,uv);
+}
+
+@fragment fn textured_fragment(v:Textured) -> Frame {
+    let color=textureSample(albedo_map,surface_sampler,v.uv);
+    let rm=textureSample(properties_map,surface_sampler,v.uv).gb;
+    if (color.a<.5) { discard; }
+    return shade(Varying(v.clip,v.world,v.normal,v.local,v.paint,v.surface),color.rgb,rm);
+}
+
+struct Mask {
+    @builtin(position) clip: vec4f,
+    @location(0) uv: vec2f,
+}
+
+@vertex fn mask_vertex(v:Vertex,@location(8) uv:vec2f) -> Mask {
+    return Mask(camera.light_view * vec4f(rotate(v) * v.p + v.center.xyz,1.),uv);
+}
+
+@fragment fn mask_fragment(v:Mask) {
+    if (textureSample(albedo_map,surface_sampler,v.uv).a<.5) { discard; }
 }

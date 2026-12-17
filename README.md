@@ -7,9 +7,9 @@
 | [![A rotary probe pushes open a framed oak cabinet door](docs/door.webp)](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/door.mp4) | [![Geared jaws close around an orange ball on a metal guide](docs/gripper.webp)](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/gripper.mp4) |
 | A spring-loaded panel follows its hinge. The orange probe pushes from inside. | Opposing pads move along the guide. The ball remains a free body in the simulation. |
 
-These clips replay [RoboPhysics](https://github.com/RoboGoGoGo/RoboPhysics) poses at half speed with an orbiting camera. The renderer adds the cabinet, hardware and material finishes. The physics model uses a simple panel and a spherical probe. The pull is decorative, so it has no grasp or latch behavior.
+The cabinet, hardware, gripper and workbench are original procedural models. The [mechanism geometry](python/robographics/models.py), [workbench](python/robographics/workbench.py) and [material shaders](src/render.wgsl) are included. These clips replay [RoboPhysics](https://github.com/RoboGoGoGo/RoboPhysics) poses at half speed with an orbiting camera. The renderer adds the cabinet, hardware and material finishes. The physics model uses a simple panel and a spherical probe. The pull is decorative, so it has no grasp or latch behavior.
 
-[Install](#install) · [Python example](#render-a-scene) · [Camera outputs](#camera-outputs) · [Batched cameras](#batched-cameras) · [Independent worlds](#independent-worlds) · [CUDA tensors](#cuda-tensors) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
+[Install](#install) · [Python example](#render-a-scene) · [Import models](#import-models) · [Camera outputs](#camera-outputs) · [Batched cameras](#batched-cameras) · [Independent worlds](#independent-worlds) · [CUDA tensors](#cuda-tensors) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
 
 ## Install
 
@@ -82,6 +82,34 @@ Reuse the renderer, scene and meshes. Repeated references to one `Mesh` share a 
 - `Material` takes sRGB values in 0–255, roughness in 0.05–1 and metallic fraction in 0–1. Finishes include `plain`, `oak`, `oak_cross`, `brushed` and `stone`.
 - The shaders use a GGX lighting model, procedural studio reflections, tone mapping and a filtered directional shadow map. Set the light target and radius to cover the interaction area.
 
+## Import models
+
+[![An imported machine vision camera with cooling fins, a textured nameplate and a recessed lens](docs/sensor.jpg)](docs/sensor.glb)
+
+[Download the sample GLB](docs/sensor.glb) · [Generate and render the model](examples/asset.py)
+
+The original inspection camera above was built in code, exported as a 68-part GLB, then loaded back through the same API you can use for your models. The picture comes from the native renderer. The model represents the exterior of a camera and has no simulated electronics or optical internals.
+
+Install `python -m pip install '.[assets]'` from the checkout for local GLB, glTF, OBJ and STL files. The optional loader uses trimesh and Pillow. Rendering an already prepared scene requires neither library.
+
+```python
+import robographics as rg
+
+sensor = rg.load_asset("docs/sensor.glb")
+scene = rg.Scene(rg.Light(radius=0.19))
+mount = sensor.add_to(scene, first_instance=10)
+camera = rg.Camera((0.23, -0.26, 0.14), (0, -0.02, 0.037), fovy=20)
+renderer = rg.Renderer(640, 384)
+frame = renderer.render(scene, camera)
+mount.set_pose(rg.pose((0.01, 0, 0)))
+moved = renderer.render(scene, camera)
+```
+
+- Assets are converted to metres and Z up. GLB and glTF default to Y up, OBJ and STL to Z up. Supply `scale=0.001` for millimetres. Node scales and reflections are baked into geometry.
+- Reuse an `Asset` to place multiple copies. Each placement takes consecutive instance IDs in `asset.parts` order. `asset.bounds` gives minimum and maximum coordinates in the asset frame.
+- The renderer supports base color, roughness and metallic factors, RGB/RGBA base color maps and packed glTF metallic-roughness maps. Alpha masks cut holes in color, depth, labels, normals and shadows. Translucent glTF blend materials raise an error.
+- For your own mesh, pass `uv=coordinates, texture=rgb` to `Mesh`. UVs use the upper-left image origin and repeat outside the unit square. Textures are uint8 arrays. Alpha values under 128 are discarded. For `metallic_roughness=map`, green modulates roughness and blue modulates metallic strength.
+
 ## Camera outputs
 
 ![Same gripper exposure shown as RGB, axial depth, object IDs and world-space normals](docs/channels.jpg)
@@ -96,6 +124,10 @@ Reuse the renderer, scene and meshes. Repeated references to one `Mesh` share a 
 | `normal` | H × W × 3 · float32 | Camera-facing world-space shading normal, quantized to 8 bits per component |
 
 All channels are zero on background pixels. Rows start at the top. `fovy` is the vertical field of view in degrees. `near` and `far` use metres. Depth and IDs cover rendered surfaces, including decorative geometry. They do not guarantee physical contact. In the gripper model IDs 1 and 2 denote the jaws, 3 the ball and 4 the stage.
+
+### Projection and calibration
+
+Use `Camera(eye, target, intrinsics=(fx, fy, cx, cy))` for a rectified camera with known pixel intrinsics. Focal lengths can differ. The principal point uses the top-left pixel center as (0, 0). Pass intrinsics for the output resolution. For a parallel projection, use `Camera(eye, target, ortho_height=0.4)` to show 40 cm vertically at every depth. Both preserve metric axial depth. Cameras in one batch can use different projections.
 
 ## Batched cameras
 
@@ -305,4 +337,4 @@ maturin build --release --locked
 
 ### Current limits
 
-Each renderer has a fixed resolution. Independent worlds use one camera each per call. The renderer supports pinhole cameras, rigid meshes and opaque materials. NumPy output uses host memory and optional CUDA output requires Linux and a compatible NVIDIA driver. General CAD import, transparent surfaces and browser delivery remain future work. Camera outputs are synthetic and have not been calibrated against real hardware.
+Each renderer has a fixed resolution. Independent worlds use one camera each per call. CUDA tensor output requires Linux, PyTorch and matching Vulkan and NVIDIA devices. Models are static triangle meshes with rigid motion. Skinning, animation tracks, normal maps, blended transparent surfaces, native CAD solids and browser rendering are outside the current implementation. Camera images are synthetic. Lens distortion, sensor noise and calibration accuracy against hardware are unverified.
