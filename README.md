@@ -366,3 +366,10 @@ maturin build --release --locked
 ### Current limits
 
 Each renderer has a fixed resolution. Independent worlds use one camera each per call. CUDA tensor output requires Linux, PyTorch and matching Vulkan and NVIDIA devices. Models are static triangle meshes with rigid motion. Skinning, animation tracks, normal maps, blended transparent surfaces, native CAD solids and browser rendering are outside the current implementation. Camera images are synthetic. Lens distortion, sensor noise and calibration accuracy against hardware are unverified.
+
+## Licensing of original work
+
+Original software is available under [Apache-2.0](LICENSE); original
+documentation and media are available under [CC BY 4.0](LICENSE-CONTENT).
+See [LICENSING.md](LICENSING.md) for scope, existing licenses and third-party
+exceptions.
