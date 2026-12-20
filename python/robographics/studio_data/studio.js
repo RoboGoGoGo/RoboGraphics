@@ -82,12 +82,17 @@ function timeline() {
   $("position").textContent="Frame "+(state.frame+1)+" / "+meta.frames;
   $("duration").textContent=((meta.frames-1)/meta.hz).toFixed(2)+" s";
 }
-async function refresh() {
+let pendingPreview;
+function refresh() {
   $("pixel").hidden=true;
   if(!meta) return;
   dirty=true;
   if(rendering) return;
   rendering=true;
+  view.setAttribute("aria-busy","true");
+  pendingPreview=renderQueue();
+}
+async function renderQueue() {
   while(dirty&&meta) {
     dirty=false;
     const query=params(), id=seq;
@@ -105,6 +110,7 @@ async function refresh() {
     }
   }
   rendering=false;
+  view.setAttribute("aria-busy","false");
 }
 function list() {
   const q=$("search").value.trim().toLowerCase();
@@ -148,7 +154,7 @@ function glassTarget(id=0){
   $("glassName").textContent=id?"Glass on part "+id:"Pick a part for glass";
 }
 async function choose(key){
-  glassTarget();
+  glassTarget();lastParams=undefined;
   const current=++seq;play(false);meta=null;
   state.scene=key;state.frame=0;
   $("loading").hidden=false;$("pixel").hidden=true;
@@ -238,17 +244,23 @@ view.onpointercancel=()=>drag=null;
 view.onpointerup=async e=>{
   if(!drag)return;
   const clicked=!drag.moved;drag=null;
-  if(!clicked||!lastParams)return;
+  if(!clicked||!meta)return;
   play(false);
+  const query=params();
+  if(rendering){
+    await pendingPreview;
+    if(query!==params()||query!==lastParams)return;
+    try{await view.decode();}catch{return;}
+  }
+  if(query!==lastParams)return;
   const rect=view.getBoundingClientRect();
   const scale=Math.min(rect.width/view.naturalWidth,rect.height/view.naturalHeight);
   const x=Math.floor((e.clientX-rect.left-rect.width/2)/scale+view.naturalWidth/2);
   const y=Math.floor((e.clientY-rect.top-rect.height/2)/scale+view.naturalHeight/2);
   if(x<0||y<0||x>=view.naturalWidth||y>=view.naturalHeight)return;
-  const query=lastParams;
   try{
     const v=await (await get("inspect?"+query+"&x="+x+"&y="+y)).json();
-    if(query!==lastParams)return;
+    if(query!==lastParams||query!==params())return;
     glassTarget(v.depth?v.instance:0);
     $("pixel").textContent=(v.name||("ID "+v.instance))+"   ·   "+(v.depth?v.depth.toFixed(4)+" m":"Background")+"   ·   RGB "+v.rgb.join(" ");
     $("pixel").hidden=false;
