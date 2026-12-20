@@ -1,0 +1,32 @@
+import numpy as np
+import pytest
+from robographics import Frame
+from robographics.sensors import SensorEffects, calibrated_camera
+
+
+def test_sensor_projection_and_effects():
+    cal = {
+        "width": 11,
+        "height": 7,
+        "K": [[5, 0, 4], [0, 6, 3], [0, 0, 1]],
+        "camera_to_world_cv": np.eye(4),
+    }
+    clip = calibrated_camera(cal).matrix(11, 7) @ [0.2, 0.5, 1, 1]
+    np.testing.assert_allclose((clip[:2] / clip[3] * [5.5, -3.5] + [5, 3]), [5, 6])
+    labels = np.arange(77, dtype=np.uint32).reshape(7, 11)
+    rgb = np.repeat(labels[..., None], 3, axis=2).astype(np.uint8)
+    frame = Frame(rgb, labels.astype(np.float32), labels, rgb.astype(float))
+    bent = SensorEffects(inverse_k1=0.3).apply(frame, cal, seed=4)
+    assert not np.array_equal(bent.depth, frame.depth)
+    for a in (bent.rgb[:, :, 0], bent.instance, bent.normal[:, :, 1]):
+        np.testing.assert_array_equal(a, bent.depth)
+    noise = SensorEffects(rgb_sigma=2, depth_sigma_m=0.01, dropout=0.5)
+    a = noise.apply(frame, cal, seed=3)
+    b = noise.apply(frame, cal, seed=3)
+    np.testing.assert_array_equal(a.rgb, b.rgb)
+    np.testing.assert_array_equal(a.depth, b.depth)
+    assert np.any(a.rgb != rgb) and 0 < np.count_nonzero(a.depth) < 76 and a.depth[0, 0] == 0
+    with pytest.raises(ValueError):
+        SensorEffects(inverse_k1=-1).apply(frame, cal, seed=2)
+    with pytest.raises(ValueError):
+        calibrated_camera(dict(cal, camera_to_world_cv=np.diag([1, 1, -1, 1])))

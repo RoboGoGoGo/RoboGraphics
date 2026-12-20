@@ -1,0 +1,94 @@
+"""Bridge metric camera calibration to RGB-D rendering and optional sensor effects."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .core import Camera, Frame, pose
+
+
+def calibrated_camera(calibration):
+    """Create a perspective view from a right/down/forward metric calibration."""
+    t = np.asarray(calibration["camera_to_world_cv"], float)
+    k = np.asarray(calibration["K"], float)
+    if (
+        t.shape != (4, 4)
+        or not np.allclose(t, pose(t[:3, 3], t[:3, :3]), atol=1e-9, rtol=0)
+        or k.shape != (3, 3)
+        or not np.isfinite(k).all()
+        or not np.allclose(k[2], (0, 0, 1))
+        or k[0, 1] != 0
+        or k[1, 0] != 0
+        or any(type(calibration[a]) is not int or calibration[a] <= 0 for a in ("width", "height"))
+    ):
+        raise ValueError("Invalid pinhole calibration")
+    eye = t[:3, 3]
+    camera = Camera(
+        eye,
+        eye + t[:3, 2],
+        up=-t[:3, 1],
+        near=calibration.get("near_clip_m", 0.005),
+        far=calibration.get("far_clip_m", 100.0),
+        intrinsics=(k[0, 0], k[1, 1], k[0, 2], k[1, 2]),
+    )
+    camera.matrix(calibration["width"], calibration["height"])
+    return camera
+
+
+@dataclass(frozen=True)
+class SensorEffects:
+    """Synthetic stress tests. Pixel remapping uses ideal_xy = observed_xy * (1+k*r²)."""
+
+    inverse_k1: float = 0.0
+    rgb_sigma: float = 0.0
+    depth_sigma_m: float = 0.0
+    dropout: float = 0.0
+
+    def __post_init__(self):
+        if (
+            any(
+                type(v) not in (float, int) or not np.isfinite(v)
+                for v in (self.inverse_k1, self.rgb_sigma, self.depth_sigma_m, self.dropout)
+            )
+            or not 0 <= self.dropout <= 1
+            or min(self.rgb_sigma, self.depth_sigma_m) < 0
+        ):
+            raise ValueError("Invalid sensor effects")
+
+    def apply(self, frame, calibration, *, seed):
+        """Apply to one view, preserving geometry IDs and normals across lens distortion."""
+        cam = calibrated_camera(calibration)
+        h, w = calibration["height"], calibration["width"]
+        if any(a.shape[:2] != (h, w) for a in frame):
+            raise ValueError("Frame dimensions differ from calibration")
+        rgb, depth, ids, normal = frame
+        if self.inverse_k1:
+            fx, fy, cx, cy = cam.intrinsics
+            y, x = np.ogrid[:h, :w]
+            radial = self.inverse_k1 * (((x - cx) / fx) ** 2 + ((y - cy) / fy) ** 2)
+            if np.min(1 + 3 * radial) <= 0:
+                raise ValueError("Non-monotone radial mapping")
+            u = np.rint(cx + (x - cx) * (1 + radial)).astype(int)
+            v = np.rint(cy + (y - cy) * (1 + radial)).astype(int)
+            bad = (u < 0) | (u >= w) | (v < 0) | (v >= h)
+            arrays = [a[v.clip(0, h - 1), u.clip(0, w - 1)] for a in frame]
+            for a in arrays:
+                a[bad] = 0
+            rgb, depth, ids, normal = arrays
+        rng = np.random.default_rng(seed)
+        if self.rgb_sigma:
+            rgb = (
+                np.rint(rgb + rng.normal(0, self.rgb_sigma, rgb.shape))
+                .clip(0, 255)
+                .astype(np.uint8)
+            )
+        if self.depth_sigma_m or self.dropout:
+            measured = depth + rng.normal(0, self.depth_sigma_m, depth.shape)
+            valid = (
+                (depth > 0)
+                & (measured >= cam.near)
+                & (measured <= cam.far)
+                & (rng.random(depth.shape) >= self.dropout)
+            )
+            depth = np.where(valid, measured, 0).astype(depth.dtype)
+        return Frame(rgb, depth, ids, normal)

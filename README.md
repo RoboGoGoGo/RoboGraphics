@@ -373,3 +373,16 @@ Original software is available under [Apache-2.0](LICENSE); original
 documentation and media are available under [CC BY 4.0](LICENSE-CONTENT).
 See [LICENSING.md](LICENSING.md) for scope, existing licenses and third-party
 exceptions.
+
+### Calibrated robot sensors
+
+`robographics.sensors.calibrated_camera(calibration)` accepts pixel intrinsics
+K, width, height and a camera_to_world_cv transform with axes right, down,
+forward. Render at the declared dimensions. For optional synthetic sensor
+effects call `SensorEffects(...).apply(frame, calibration, seed=42)` from
+the same module on one view. The inverse radial coefficient maps normalized
+observed coordinates to ideal coordinates by multiplying by 1 + k₁r².
+Nearest sampling keeps IDs and depth aligned. RGB noise uses byte units,
+depth noise uses metres, and dropout is a probability of losing depth.
+Record the settings and seed alongside calibration. These are simulated
+perturbations without a measured device response.
