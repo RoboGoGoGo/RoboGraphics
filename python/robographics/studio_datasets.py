@@ -210,7 +210,9 @@ def generate(studio, p, output, progress):
                 shutter=plan.shutter,
                 effects=plan.effects,
                 studio_settings=options,
-                source_spec=run.get("physics", run.get("source", run.get("gait"))),
+                source_spec=run.get(
+                    "physics", run.get("source", run.get("telemetry", run.get("gait")))
+                ),
                 progress=tick,
                 contacts=[f["contacts"] for f in run["frames"]]
                 if all("contacts" in f for f in run["frames"])

@@ -37,6 +37,29 @@ def test_standalone_gallery(studio, name):
             )
 
 
+def test_shared_lift_and_stair_telemetry(studio, tmp_path):
+    stair = studio.request("/scene", {"scene": "stairs"})
+    assert np.shape(stair["commands"]) == (125, 480)
+    assert stair["gait"]["independent_worlds"] == 1
+    info = studio.request("/scene", {"scene": "team_lift"})
+    assert info["views"]["left"]["mount"] == "probe.0"
+    assert info["views"]["right"]["mount"] == "probe.1"
+    height, left, right, *_ = info["readings"][-1]
+    assert height > 0.12 and left < 0 < right
+    pytest.importorskip("robophysics.diversity")
+    path = tmp_path / "team.zip"
+    generate(
+        studio,
+        {"scene": "team_lift", "variationMode": "physics", "paired": "1", "physicsSeed": "42"},
+        path,
+        lambda *_: None,
+    )
+    a, b = manifest(path)
+    assert a["start_group"] == b["start_group"] and a["physics_model"] == b["physics_model"]
+    np.testing.assert_array_equal(read(path, {}), read(path, {"episode": 1}))
+    assert not np.array_equal(read(path, {"frame": 20}), read(path, {"episode": 1, "frame": 20}))
+
+
 def test_camera_and_variation(studio):
     p = {"scene": "kitchen", "variant": "17", "size": "thumb", "frame": "7"}
     cal = studio.request("/calibration", p)

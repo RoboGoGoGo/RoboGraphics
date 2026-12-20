@@ -14,11 +14,32 @@ Open [Warehouse transfer](http://127.0.0.1:8768/#gallery/warehouse). Drag the ti
 | [Water channel](http://127.0.0.1:8768/#gallery/cascade) and [Flexible beam](http://127.0.0.1:8768/#gallery/beam) | Flow on changing surfaces and the validity of correspondences |
 | [Assembly bench](http://127.0.0.1:8768/#gallery/workbench) and [Parallel gripper](http://127.0.0.1:8768/#gallery/gripper) | The same jaw motion in context and in close-up |
 | [Cabinet door](http://127.0.0.1:8768/#gallery/door) | A probe pushes the panel from inside as the hinge rotates |
+| [Cooperative lift](http://127.0.0.1:8768/#gallery/team_lift) | Read the crate height and pad loads. Inspect both moving cameras in Camera Studio. |
+| [Stair approach](http://127.0.0.1:8768/#gallery/stairs) | Watch a 1.5 N s push at 750 ms, then the approach to 12 mm steps. |
 | [Quadruped lanes](http://127.0.0.1:8768/#gallery/pack) | Eight independent dogs, with a camera mounted on the first chassis |
 
-All ten demonstrations ship with the package. **Physics** lists additional recordings when a RoboPhysics replay archive is available. Use `--replays PATH` for an explicit archive. Local models loaded with `--model PATH` support camera inspection. Training export requires recorded actions.
+All twelve demonstrations ship with the package. **Physics** lists additional recordings when a RoboPhysics replay archive is available. Use `--replays PATH` for an explicit archive. Local models loaded with `--model PATH` support camera inspection. Training export requires recorded actions.
 
 The gallery plays captured motion. Props such as racks, kitchen appliances and the cabinet pull add visual context. They have no collision or control behavior in these recordings. The twin cells cannot exchange objects or affect each other.
+
+**Cooperative lift** uses two independently controlled vertical and horizontal slides.
+The pads share a free body and a single contact solve. The gallery reports force components
+on each pad in the world frame. The displayed columns and covers are visual details.
+In [Data Generator](http://127.0.0.1:8768/#data/team_lift) select **Start + dynamics**
+and **Include comparison control** for a matched trial with the right pad open.
+
+**Stair approach** uses one robot with foot, leg and belly collision probes.
+The controller applies joint torques at 1 kHz. Reshape each 25 Hz action to
+(40, 12) in time-major order. The evaluation sidecar includes foot loads,
+joint names and the lateral disturbance. The dog contacts three treads in five seconds.
+Rebuild both recordings from this module with the sibling RoboAssets and
+[RoboPhysics](https://github.com/RoboGoGoGo/RoboPhysics/tree/8da9befebf1a11109b95a0a85fd345c0588ee6b7) on PYTHONPATH.
+
+```sh
+python ../robophysics/benchmarks/locomotion.py stairs --seconds 5 --output stairs.npz
+python examples/record_interactions.py stairs.npz
+python examples/render_interactions.py
+```
 
 [![Eight floating-base inspection dogs in separate lanes](quadrupeds.png)](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/quadrupeds.mp4)
 
@@ -65,7 +86,7 @@ With [RoboPhysics 7a96114](https://github.com/RoboGoGoGo/RoboPhysics/tree/7a9611
 | Start + dynamics | Both physical changes with the chosen appearance held fixed |
 | Physics + appearance | Both physical changes and consecutive visual seeds |
 
-Physics seeds and visual seeds have separate controls. Each physical model is built independently on CPU. Matched controls run in two lanes. **Kitchen pickup**, **Assembly bench**, **Parallel gripper** and **Cabinet door** map to three native profiles. The full RoboPhysics replay library exposes all twelve supported profiles. The SCARA and dog recordings have appearance variation only.
+Physics seeds and visual seeds have separate controls. Each physical model is built independently on CPU. Matched controls run in two lanes. **Cooperative lift**, **Kitchen pickup**, **Assembly bench**, **Parallel gripper** and **Cabinet door** map to four native profiles. The full RoboPhysics replay library exposes thirteen supported profiles. The SCARA and dog recordings have appearance variation only.
 
 For a fresh solve, `evaluation/physics.json` contains the sampled configuration, solver timing and comparison command. `evaluation/contacts.json` stores interval impulses for every physics tick with contact. Group by `start_group` for splitting, since several physical models can share a reset. Inspect the recorded outcome for each control.
 

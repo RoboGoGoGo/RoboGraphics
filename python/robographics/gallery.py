@@ -15,6 +15,11 @@ from .shapes import box, cylinder, sphere
 
 FEATURES = {
     "warehouse": ("Warehouse transfer", "Move the left relay to the right target."),
+    "team_lift": (
+        "Cooperative lift",
+        "Two independently driven pads share a free crate. Inspect both contact wrenches.",
+    ),
+    "stairs": ("Stair approach", "A 12-axis dog takes a lateral push and steps up 12 mm risers."),
     "kitchen": ("Kitchen pickup", "Lift the orange with the vacuum cup."),
     "parallel": (
         "Twin picking cells",
@@ -33,6 +38,9 @@ PACK = ARCHIVE.with_name("pack.zip")
 
 
 def recording(key):
+    if key in ("team_lift", "stairs"):
+        with ZipFile(ARCHIVE.with_name("interactions.zip")) as z:
+            return json.loads(z.read(key + ".json"))
     if key == "pack":
         with ZipFile(PACK) as z:
             return json.loads(z.read("pack.json"))
@@ -293,6 +301,92 @@ def warehouse(run):
     return rig
 
 
+def cooperative():
+    rig = Rig(
+        Camera((0.19, -0.60, 0.303), (0, 0, 0.086), fovy=28),
+        Light((-0.44, -0.75, 1.0), (0, 0, 0.08), 0.32, 3.4),
+    )
+    d = Dressing(rig)
+    d.block("table", BLACK, (0, 0, -0.029), (18, 18, 0.04))
+    d.block("platen", ALLOY, (0, 0, -0.005), (0.45, 0.28, 0.01), 0.003)
+    for y in (-0.103, 0.103):
+        d.block("guide marks", IVORY, (0, y, 0.0001), (0.36, 0.002, 0.0002))
+        for k in range(-8, 9):
+            d.block(
+                "guide marks",
+                ORANGE if not k else IVORY,
+                (0.02 * k, y - 0.005, 0.00016),
+                (0.001, 0.011 if not k % 4 else 0.005, 0.0002),
+            )
+    for i, sign in enumerate((-1, 1)):
+        label = ("left", "right")[i]
+        stem = sign * 0.151
+        parent = f"probe.{i}"
+        d.block(label + " base", INK, (stem, 0.032, 0.006), (0.071, 0.104, 0.012), 0.003)
+        d.block(label + " column", BLACK, (stem, 0.057, 0.105), (0.052, 0.033, 0.19), 0.004)
+        d.block(label + " cap", IVORY, (stem, 0.057, 0.206), (0.054, 0.035, 0.015), 0.003)
+        for dx in (-0.015, 0.015):
+            d.round(label + " rail", STEEL, (stem + dx, 0.035, 0.108), 0.005, 0.194)
+            d.round(label + " bolt", STEEL, (stem + dx, -0.011, 0.013), 0.004, 0.002)
+        d.add(label + " pad", sphere(0.012), RUBBER, pose(), parent)
+        d.block(label + " finger", STEEL, (-0.044, 0, 0), (0.073, 0.014, 0.015), 0.002, parent)
+        d.block(label + " actuator", INK, (-0.092, 0, 0), (0.075, 0.044, 0.039), 0.004, parent)
+        d.block(label + " cover", IVORY, (-0.096, 0, 0), (0.052, 0.048, 0.041), 0.004, parent)
+        d.block(
+            label + " indicator", ORANGE, (-0.080, 0, 0.021), (0.006, 0.028, 0.0015), 0.0005, parent
+        )
+        d.block(
+            label + " guide",
+            BLACK,
+            (-0.091, -sign * 0.027, 0),
+            (0.068, 0.014, 0.025),
+            0.002,
+            parent,
+        )
+    d.block("crate", ORANGE, (0, 0, 0), (0.076, 0.06, 0.072), 0.002, "crate.body")
+    d.block("crate", IVORY, (0, -0.0302, 0.004), (0.052, 0.0004, 0.03), parent="crate.body")
+    for j in range(11):
+        d.block(
+            "crate",
+            BLACK,
+            ((j - 5) * 0.004, -0.0305, 0.005),
+            (0.001 if j % 3 else 0.002, 0.0002, 0.018),
+            parent="crate.body",
+        )
+    for z in (-0.028, 0.028):
+        d.block("crate", BRASS, (0, -0.0301, z), (0.07, 0.0005, 0.002), parent="crate.body")
+    return rig
+
+
+def staircase():
+    rig = Rig(
+        Camera((1.65, -1.33, 1.09), (0, -0.21, 0.265), fovy=31),
+        Light((-0.4, -0.65, 1), (0, -0.3, 0.2), 1.5, 3.25),
+    )
+    b = Dressing(rig)
+    b.asset("dog", live=True)
+    b.block("ground", BLACK, (0, 0, -0.045), (40, 40, 0.08))
+    b.block(
+        "lane",
+        Material((151, 166, 170), 0.72, 0, "rubber"),
+        (0, -0.2, -0.012),
+        (1.4, 2.6, 0.024),
+        0.003,
+    )
+    for i in range(5):
+        h = (i + 1) * 0.012
+        y = -0.36 - (i + 0.5) * 0.18
+        b.block(
+            f"tread {i + 1}", INK if i % 2 == 0 else ALLOY, (0, y, h / 2), (1.4, 0.18, h), 0.001
+        )
+        b.block(f"edge {i + 1}", ORANGE, (0, y + 0.081, h + 0.0002), (1.398, 0.012, 0.0004))
+    for x in (-0.59, 0.59):
+        b.block("sideline", IVORY, (x, 0.20, 0.0003), (0.012, 1.1, 0.0006))
+        for i in range(10):
+            b.block("distance marks", INK, (x - 0.04, 0.6 - 0.1 * i, 0.0003), (0.04, 0.006, 0.0006))
+    return rig
+
+
 def quadrupeds():
     rig = Rig(
         Camera((2.92, -5.12, 3.05), (0, -0.15, 0.23), fovy=36),
@@ -321,6 +415,10 @@ def featured(key):
         rig = kitchen()
     elif key == "pack":
         rig = quadrupeds()
+    elif key == "team_lift":
+        rig = cooperative()
+    elif key == "stairs":
+        rig = staircase()
     elif key in ("warehouse", "weak", "parallel"):
         rig = warehouse(run)
     else:

@@ -247,6 +247,15 @@ class Studio:
                 "task": run.get("task") if run else None,
                 "physicsProfile": physics_profile(key),
                 "gait": run.get("gait") if run else None,
+                "readings": [
+                    [
+                        f["state"][run["names"].index(name)]
+                        for name in ("position.2", "left.0", "right.0", "left.2", "right.2")
+                    ]
+                    for f in run["frames"]
+                ]
+                if key == "team_lift"
+                else None,
                 "goal": run.get("instruction") if run else None,
                 "actions": run.get("actions", []) if run else [],
                 "units": run.get("units", []) if run else [],

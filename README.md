@@ -25,10 +25,13 @@ With an installed package (`python -m pip install '.[studio]'`),
 `python -m robographics studio` runs in the foreground. Add `--background`
 to detach or `--stop` to stop a server started from the same directory.
 
-[Gallery](docs/studio.md#gallery) has ten offline demonstrations. Camera Studio renders
+[Gallery](docs/studio.md#gallery) has twelve offline demonstrations. Camera Studio renders
 four synchronized views. Rendering Lab compares materials, lighting and sensor settings.
 Data Generator saves training ZIPs and opens the recorded observations alongside the actions.
 Performance measures capture times on your local GPU.
+
+[Cooperative lift](http://127.0.0.1:8768/#gallery/team_lift) shows the forces on two pads sharing a crate. [Watch the lift](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/team_lift.mp4) or [export a comparison](http://127.0.0.1:8768/#data/team_lift) with one pad left open.
+[Stair approach](http://127.0.0.1:8768/#gallery/stairs) follows one dog after a lateral push. [Watch the steps](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/stairs.mp4). Each observation interval retains 40 twelve-joint torque commands.
 
 [Watch eight inspection dogs](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/quadrupeds.mp4) or [open their synchronized cameras](http://127.0.0.1:8768/#cameras/pack).
 The [recording script](examples/record_pack.py) uses RoboAssets geometry and
@@ -46,7 +49,7 @@ warehouse racks and other props are visual context. **Water channel** and
 **Flexible beam** use changing geometry from recorded simulation.
 
 [Rebuild the gallery](examples/record_gallery.py) with the sibling packages
-on PYTHONPATH. The bundled `data/gallery.zip` and `data/pack.zip` adapt native part geometry from
+on PYTHONPATH. The bundled `data/gallery.zip`, `data/interactions.zip` and `data/pack.zip` adapt native part geometry from
 [RoboAssets](https://github.com/RoboGoGoGo/RoboAssets/tree/4e229a044288c10a1d15179aa47a09cac381db45),
 [RoboScenario's SCARA trials](https://github.com/RoboGoGoGo/RoboScenario/tree/9525908a943561325669ed2b6a76e8da53da6b07)
 and [RoboPhysics recordings](https://github.com/RoboGoGoGo/RoboPhysics/tree/a173ab1fa8bb69e933cb903ffacc46e39df7bb8d)

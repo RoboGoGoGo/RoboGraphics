@@ -43,6 +43,16 @@ def cameras(key, rig, motion):
         "overhead": replace(base, eye=tuple(np.add(target, [0, -0.001 * r, r])), up=(0, 1, 0)),
     }
     mount = None
+    if key == "team_lift":
+        for name in ("left", "right"):
+            views[name] = Camera((-0.015, -0.062, 0.032), (0.035, 0, 0), fovy=74, near=0.001)
+        return {k: views[k] for k in ("overview", "overhead", "left", "right")}, {
+            "left": "probe.0",
+            "right": "probe.1",
+        }
+    if key == "stairs":
+        views["dog"] = Camera((0, -0.4, 0.51), (0, -1, 0.11), fovy=65, near=0.002)
+        return views, {"dog": "base"}
     if key == "pack":
         views["dog 1"] = Camera((0, -0.40, 0.51), (0, -1, 0.11), fovy=65, near=0.002)
         return views, {"dog 1": "0.base"}

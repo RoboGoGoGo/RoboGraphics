@@ -571,6 +571,12 @@ function showAction() {
     : [];
   if (a && a.length > n)
     rows.push(["Commands in step", meta.source ? a.length / n + " × " + n : a.length]);
+  if (meta.readings) {
+    const [height, left, right, lz, rz] = meta.readings[state.frame];
+    rows.push(["Crate height", (1000 * height).toFixed(1) + " mm"],
+      ["Left pad · X / Z", left.toFixed(2) + " / " + lz.toFixed(2) + " N"],
+      ["Right pad · X / Z", right.toFixed(2) + " / " + rz.toFixed(2) + " N"]);
+  }
   pairs($("values"), rows);
   $("flowHint").hidden = state.channel !== "flow";
   $("flowHint").textContent =
@@ -599,7 +605,10 @@ function sceneInfo() {
         : "Local model";
   $("outcome").textContent = meta.outcome == null ? "" : meta.outcome ? "Success" : "Failure";
   $("outcome").className = meta.outcome === false ? "missed" : "";
-  if (meta.gait) $("taskType").textContent = "8 worlds · 1 kHz";
+  if (meta.gait) {
+    const n = meta.gait.independent_worlds;
+    $("taskType").textContent = `${n} world${n === 1 ? "" : "s"} · ${meta.gait.physics_hz / 1000} kHz`;
+  }
   $("modeOption").hidden = !meta.physicsProfile;
   $("variationMode").value = "visual";
   document.querySelector("[data-view=top]").hidden = !meta.views.overhead;
@@ -616,6 +625,11 @@ function sceneInfo() {
         ]
       : [],
   );
+  if (meta.gait?.forward_m != null) pairs($("evidence"), [
+    ["Progress", (100 * meta.gait.forward_m).toFixed(1) + " cm"],
+    ["Lateral push", meta.gait.push_Ns + " N s"],
+    ["Peak tilt", (Math.acos(meta.gait.min_upright) * 180 / Math.PI).toFixed(1) + "°"],
+  ]);
   if (meta.source?.cells)
     pairs(
       $("evidence"),
