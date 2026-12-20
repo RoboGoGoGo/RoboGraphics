@@ -56,6 +56,26 @@ def _fit(points):
     )
 
 
+def _replay_bounds(data, motion):
+    """Bound the full trajectory including local deformation, rotation and particle births."""
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    for mesh in data["mesh"]:
+        key = data["aliases"].get(mesh["name"], mesh["name"])
+        rest = np.asarray(mesh["xyz"]).reshape(-1, 3)
+        radius = mesh.get("radius", 0)
+        for frame, vertices in zip(motion.frames, motion.vertices, strict=True):
+            xyz = np.asarray(vertices.get(key, rest)).reshape(-1, 3)
+            if not len(xyz):
+                continue
+            t = frame[key]
+            points = xyz @ t[:3, :3].T + t[:3, 3]
+            lo = np.minimum(lo, points.min(0) - radius)
+            hi = np.maximum(hi, points.max(0) + radius)
+    if not np.isfinite([lo, hi]).all():
+        raise ValueError("Replay has no finite geometry")
+    return np.stack((lo, hi))
+
+
 def display(frame, channel, camera):
     if channel == "rgb":
         return frame.rgb
@@ -132,14 +152,7 @@ class Studio:
             data = json.loads(html.split(marker, 1)[1].split("</script>", 1)[0])["run"]
             self.titles[key] = (self.titles[key][0], data["instruction"])
             motion = Motion.from_record(data)
-            frame = motion.frames[0]
-            points = []
-            for m in data["mesh"]:
-                transform = frame[data["aliases"].get(m["name"], m["name"])]
-                points.append(
-                    np.asarray(m["xyz"]).reshape(-1, 3) @ transform[:3, :3].T + transform[:3, 3]
-                )
-            rig = collision_rig(data, *_fit(np.concatenate(points)))
+            rig = collision_rig(data, *_fit(_replay_bounds(data, motion)))
         else:
             raise ValueError("Unknown scene")
         return rig, motion, rig.scene.light

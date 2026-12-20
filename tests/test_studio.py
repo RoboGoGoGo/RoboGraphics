@@ -2,7 +2,19 @@ from io import BytesIO
 
 import numpy as np
 import pytest
-from robographics.studio import Studio
+from robographics.motion import Motion
+from robographics.studio import Studio, _replay_bounds
+
+
+def test_replay_bounds():
+    data = {
+        "mesh": [{"name": "part", "xyz": [0, 0, 1], "radius": 0.1}],
+        "aliases": {"part": "object"},
+    }
+    frames = [{"object": np.eye(4)} for _ in range(3)]
+    frames[1]["object"][0, 3] = 5
+    motion = Motion(10, frames, [{}, {"object": [0, 2, 1]}, {"object": [-2, 0, 0]}])
+    np.testing.assert_allclose(_replay_bounds(data, motion), [[-2.1, -0.1, -0.1], [5.1, 2.1, 1.1]])
 
 
 def test_interactive_frame():
