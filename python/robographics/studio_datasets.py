@@ -107,15 +107,33 @@ def read(path, p, *, metadata=False):
         return mosaic(images)
 
 
+def physics_profile(key):
+    try:
+        from robophysics.diversity import TASKS
+    except ImportError:
+        return None
+    name = {"kitchen": "curved_pick", "workbench": "gripper"}.get(key, key.removeprefix("physics-"))
+    return name if name in TASKS else None
+
+
 def generate(studio, p, output, progress):
     key = p.get("scene", "workbench")
     n = number(p, "count", 1, 1, 256, True)
     w, h = RESOLUTIONS[p.get("resolution", "tiny")]
     multi = p.get("allViews") == "1"
     seed = number(p, "variant", -1, -1, 2**31 - 1, True)
-    if n > 1 and seed < 0:
+    mode = p.get("variationMode", "visual")
+    if mode not in ("visual", "physics", "dynamics", "reset", "both"):
+        raise ValueError("Unknown variation mode")
+    fresh = mode != "visual"
+    profile = physics_profile(key)
+    if fresh and not profile:
+        raise ValueError("No live RoboPhysics profile for this scene")
+    physics_seed = number(p, "physicsSeed", 0, 0, 2**31 - 1, True)
+    change_appearance = mode in ("visual", "both")
+    if change_appearance and n > 1 and seed < 0:
         seed = 0
-    if seed + n > 2**31:
+    if (change_appearance and seed + n > 2**31) or (fresh and physics_seed + n > 2**31):
         raise ValueError("Reduce the variation seed")
     first = studio.plan(p, multi)
     if not first.rig.recording or not first.rig.recording.get("actions"):
@@ -123,9 +141,12 @@ def generate(studio, p, output, progress):
     frames = len(first.motion.frames)
     keys = [key]
     if p.get("paired") == "1":
-        if key not in ("warehouse", "weak"):
+        if fresh:
+            keys = [key, key]
+        elif key not in ("warehouse", "weak"):
             raise ValueError("Choose the SCARA transfer to capture paired grips")
-        keys = ["warehouse", "weak"]
+        else:
+            keys = ["warehouse", "weak"]
     total = frames * n * len(keys)
     estimated = total * len(first.views) * w * h * 42
     if estimated > min(8 * 1024**3, shutil.disk_usage(output.parent).free * 0.85):
@@ -136,11 +157,42 @@ def generate(studio, p, output, progress):
     with dataset(output) as append:
         for j in range(n * len(keys)):
             trial = keys[j % len(keys)]
-            options = dict(p, scene=trial, variant=str(seed + j // len(keys)), frame="0")
+            index, lane = divmod(j, len(keys))
+            options = dict(
+                p, scene=trial, variant=str(seed + (index if change_appearance else 0)), frame="0"
+            )
+            if fresh:
+                options["physicsSeed"] = str(physics_seed + index)
+                if lane == 0:
+                    from robophysics.diversity import simulate
+
+                    runs = simulate(
+                        profile,
+                        seed=physics_seed + index,
+                        reset=mode != "dynamics",
+                        dynamics=mode != "reset",
+                        paired=len(keys) == 2,
+                        progress=lambda i, n, start=j * frames: progress(start, total),
+                    )
             plan = studio.plan(options, multi)
             rig = copy(plan.rig)
             rig.scene = plan.scene
             run = rig.recording
+            pair = f"relay-transfer-{plan.seed}" if key in ("weak", "warehouse") else key
+            if fresh:
+                live = runs[lane]
+                if (
+                    live["mesh"] != run["mesh"]
+                    or live["aliases"] != run["aliases"]
+                    or live["hz"] != run["hz"]
+                    or len(live["frames"]) != frames
+                ):
+                    raise ValueError(
+                        "Recording differs from installed RoboPhysics geometry or timing"
+                    )
+                run = rig.recording = live
+                trial = run["physics"]["trial"]
+                pair = f"{profile}-{mode}-{run['seed']}-{plan.seed}"
 
             def tick(i, _, start=j * frames):
                 progress(start + i, total)
@@ -153,12 +205,12 @@ def generate(studio, p, output, progress):
                 tracking=rig.tracking,
                 mounts=plan.mounts,
                 seed=max(0, plan.seed),
-                pair=f"relay-transfer-{plan.seed}" if key in ("weak", "warehouse") else key,
+                pair=pair,
                 trial=trial,
                 shutter=plan.shutter,
                 effects=plan.effects,
                 studio_settings=options,
-                source_spec=run.get("source"),
+                source_spec=run.get("physics", run.get("source", run.get("gait"))),
                 progress=tick,
                 contacts=[f["contacts"] for f in run["frames"]]
                 if all("contacts" in f for f in run["frames"])

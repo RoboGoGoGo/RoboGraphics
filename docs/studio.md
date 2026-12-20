@@ -14,10 +14,15 @@ Open [Warehouse transfer](http://127.0.0.1:8768/#gallery/warehouse). Drag the ti
 | [Water channel](http://127.0.0.1:8768/#gallery/cascade) and [Flexible beam](http://127.0.0.1:8768/#gallery/beam) | Flow on changing surfaces and the validity of correspondences |
 | [Assembly bench](http://127.0.0.1:8768/#gallery/workbench) and [Parallel gripper](http://127.0.0.1:8768/#gallery/gripper) | The same jaw motion in context and in close-up |
 | [Cabinet door](http://127.0.0.1:8768/#gallery/door) | A probe pushes the panel from inside as the hinge rotates |
+| [Quadruped lanes](http://127.0.0.1:8768/#gallery/pack) | Eight independent dogs, with a camera mounted on the first chassis |
 
-All nine demonstrations ship with the package. **Physics** lists additional recordings when a RoboPhysics replay archive is available. Use `--replays PATH` for an explicit archive. Local models loaded with `--model PATH` support camera inspection. Training export requires recorded actions.
+All ten demonstrations ship with the package. **Physics** lists additional recordings when a RoboPhysics replay archive is available. Use `--replays PATH` for an explicit archive. Local models loaded with `--model PATH` support camera inspection. Training export requires recorded actions.
 
 The gallery plays captured motion. Props such as racks, kitchen appliances and the cabinet pull add visual context. They have no collision or control behavior in these recordings. The twin cells cannot exchange objects or affect each other.
+
+[![Eight floating-base inspection dogs in separate lanes](quadrupeds.png)](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/quadrupeds.mp4)
+
+Run `python examples/record_pack.py` with RoboAssets and RoboPhysics available to rebuild the dog trajectories. The simulation uses a 1 ms step, eight solver iterations, one spherical foot contact per leg and a flat floor. Only the twelve joints receive torque. The eight independent worlds are offset for display. The exported 25 Hz action contains eight commanded stride amplitudes in metres. The internal 1 kHz PD loop tracks diagonal foot trajectories. Reward is mean forward displacement. No pass condition is defined. The recording covers two seconds and omits body impacts and self-collisions.
 
 ## Camera Studio
 
@@ -44,9 +49,25 @@ With [Blender configured](../README.md#path-traced-rgb), choose **Render compari
 
 ![Recorded RGB observations and the corresponding action chunk in the episode library](episodes.png)
 
-Choose one camera or all four, at 128 × 96, 256 × 160 or 480 × 300 per camera. A job accepts up to 256 visual variations subject to an 8 GiB estimated size limit and available disk space. For multiple variations with no first seed, the sequence starts at zero. Paired trials use the same seed. Appearance changes reuse the original motion.
+Choose one camera or all four, at 128 × 96, 256 × 160 or 480 × 300 per camera. A job accepts up to 256 variations subject to an 8 GiB estimated size limit and available disk space. For multiple variations with no first seed, the sequence starts at zero. Paired trials use the same seed. Appearance changes reuse the original motion.
 
 Studio finds `runs/studio/episodes-*.zip` on launch and checks for `runs/freiburg-views.zip` and `runs/robot-views.zip`. To open other local archives, pass `--dataset PATH` once per file. A link such as `#data/warehouse/episodes-relay-pair.zip` opens a registered ZIP by name.
+
+### Physical variations
+
+With [RoboPhysics 7a96114](https://github.com/RoboGoGoGo/RoboPhysics/tree/7a9611412128365e128ffa6ade1066446ff7a689) available, open [Kitchen pickup](http://127.0.0.1:8768/#data/kitchen), choose **Vary → Start + dynamics**, enable **Include comparison control** and enter eight variations. The preview keeps the original recording. Export runs two controls on the same sampled model for each seed, then renders the actual poses with the selected camera rig. Open the completed ZIP to inspect those trajectories.
+
+| Mode | Effect across the batch |
+| --- | --- |
+| Appearance only | Stored motion, consecutive visual seeds |
+| Start only | New placement or starting joint coordinate with nominal physical properties |
+| Dynamics only | Same reset, newly sampled physical properties |
+| Start + dynamics | Both physical changes with the chosen appearance held fixed |
+| Physics + appearance | Both physical changes and consecutive visual seeds |
+
+Physics seeds and visual seeds have separate controls. Each physical model is built independently on CPU. Matched controls run in two lanes. **Kitchen pickup**, **Assembly bench**, **Parallel gripper** and **Cabinet door** map to three native profiles. The full RoboPhysics replay library exposes all twelve supported profiles. The SCARA and dog recordings have appearance variation only.
+
+For a fresh solve, `evaluation/physics.json` contains the sampled configuration, solver timing and comparison command. `evaluation/contacts.json` stores interval impulses for every physics tick with contact. Group by `start_group` for splitting, since several physical models can share a reset. Inspect the recorded outcome for each control.
 
 ## Performance
 

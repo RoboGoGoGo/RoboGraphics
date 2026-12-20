@@ -26,7 +26,7 @@ from .photography import GLASS, executable
 from .sensors import sensor_profile
 from .studio_capture import Capture, appearance, benchmark, cameras, flow_color
 from .studio_capture import number as _number
-from .studio_datasets import Library, read
+from .studio_datasets import Library, physics_profile, read
 
 SCENES = {
     **FEATURES,
@@ -245,6 +245,8 @@ class Studio:
                 "frames": len(motion.frames),
                 "views": {k: {"fov": v.fovy, "mount": mounts.get(k)} for k, v in views.items()},
                 "task": run.get("task") if run else None,
+                "physicsProfile": physics_profile(key),
+                "gait": run.get("gait") if run else None,
                 "goal": run.get("instruction") if run else None,
                 "actions": run.get("actions", []) if run else [],
                 "units": run.get("units", []) if run else [],

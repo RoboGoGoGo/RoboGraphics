@@ -20,6 +20,7 @@ FEATURES = {
         "Twin picking cells",
         "Two independent SCARAs replay the strong and weak grips together.",
     ),
+    "pack": ("Quadruped lanes", "Eight independent 12-joint dogs on flat ground · 1 kHz physics"),
     "weak": ("Missed grasp", "Same transfer with only 0.05 N per jaw."),
     "cascade": ("Water channel", "Follow the stream as it flows over two rocks."),
     "beam": ("Flexible beam", "Bend the tip of a deformable beam."),
@@ -28,7 +29,13 @@ SOURCE = {"kitchen": "curved_pick", "workbench": "gripper"}
 ARCHIVE = Path(__file__).with_name("data") / "gallery.zip"
 
 
+PACK = ARCHIVE.with_name("pack.zip")
+
+
 def recording(key):
+    if key == "pack":
+        with ZipFile(PACK) as z:
+            return json.loads(z.read("pack.json"))
     if key == "parallel":
         return paired_cells(recording("warehouse"), recording("weak"))
     with ZipFile(ARCHIVE) as z:
@@ -80,8 +87,8 @@ def _yaw(angle):
 
 
 @lru_cache(maxsize=256)
-def _mesh(index):
-    with ZipFile(ARCHIVE) as z:
+def _mesh(index, archive):
+    with ZipFile(archive) as z:
         rows = np.frombuffer(z.read(f"{index}.mesh"), "<f4").reshape(-1, 6)
     return Mesh(rows[:, :3], np.arange(len(rows)).reshape(-1, 3), rows[:, 3:])
 
@@ -104,13 +111,18 @@ class Dressing:
         self.add(name, self.tube(r, h, min(0.0015, h * 0.2, r * 0.2)), m, pose(xyz), parent)
 
     def asset(self, key, xyz=(0, 0, 0), angle=0, *, live=False, instance=None, prefix=""):
-        with ZipFile(ARCHIVE) as z:
+        archive = PACK if key == "dog" else ARCHIVE
+        with ZipFile(archive) as z:
             data = json.loads(z.read(key + ".json"))
         root = pose(xyz, _yaw(angle))
         for link, index, mat, local in data["pieces"]:
             link = prefix + link
             self.add(
-                instance or link, _mesh(index), Material(*mat), root @ local, link if live else None
+                instance or link,
+                _mesh(index, archive),
+                Material(*mat),
+                root @ local,
+                link if live else None,
             )
 
 
@@ -281,10 +293,34 @@ def warehouse(run):
     return rig
 
 
+def quadrupeds():
+    rig = Rig(
+        Camera((2.92, -5.12, 3.05), (0, -0.15, 0.23), fovy=36),
+        Light((-0.55, -0.73, 1), (0, 0, 0), 3.4, 3.2),
+    )
+    b = Dressing(rig)
+    b.block("floor", INK, (0, 0, -0.052), (55, 55, 0.05))
+    lane = Material((125, 153, 158), 0.7, 0, "rubber")
+    for i in range(8):
+        x, y = (i % 4 - 1.5) * 1.15, (i // 4 - 0.5) * 1.55
+        b.asset("dog", live=True, prefix=f"{i}.")
+        b.block(f"lane {i + 1}", lane, (x, y, -0.015), (1.135, 1.535, 0.03), 0.008)
+        for k in range(-3, 4):
+            b.block(
+                "distance marks",
+                ALLOY if k else ORANGE,
+                (x - 0.49, y + 0.20 * k, 0.0002),
+                (0.085, 0.018, 0.0004),
+            )
+    return rig
+
+
 def featured(key):
     run = recording(key)
     if key == "kitchen":
         rig = kitchen()
+    elif key == "pack":
+        rig = quadrupeds()
     elif key in ("warehouse", "weak", "parallel"):
         rig = warehouse(run)
     else:

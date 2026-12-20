@@ -43,6 +43,9 @@ def cameras(key, rig, motion):
         "overhead": replace(base, eye=tuple(np.add(target, [0, -0.001 * r, r])), up=(0, 1, 0)),
     }
     mount = None
+    if key == "pack":
+        views["dog 1"] = Camera((0, -0.40, 0.51), (0, -1, 0.11), fovy=65, near=0.002)
+        return views, {"dog 1": "0.base"}
     if key == "parallel":
         wrist = Camera((0.11, -0.29, 0.204), (0.11, -0.166, 0.112), fovy=78, near=0.002)
         return {"overview": base, "front": views["front"], "wrist A": wrist, "wrist B": wrist}, {

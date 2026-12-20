@@ -216,6 +216,9 @@ def _episode(
         "seed": seed,
         "physics_seed": run["seed"],
     }
+    if "physics" in run:
+        metadata["variation_mode"] = (studio_settings or {}).get("variationMode", "physics")
+        metadata["physics_model"] = run["physics"]["task_metadata"]["model_id"]
     cal_history = []
     bands = []
 

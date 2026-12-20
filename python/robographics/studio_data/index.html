@@ -182,8 +182,28 @@
         </section>
         <section class="tool" data-for="data" hidden>
           <h3>Training export</h3>
+          <label id="modeOption" hidden
+            >Vary<select id="variationMode">
+              <option value="visual">Appearance only</option>
+              <option value="physics">Start + dynamics</option>
+              <option value="reset">Start only</option>
+              <option value="dynamics">Dynamics only</option>
+              <option value="both">Physics + appearance</option>
+            </select></label
+          >
+          <p id="profileHint"></p>
+          <label id="physicsOption" hidden
+            >Physics seed<input
+              id="physicsSeed"
+              value="0"
+              min="0"
+              max="2147483647"
+              required
+              type="number"
+          /></label>
           <label id="pairOption" hidden
-            ><input id="paired" type="checkbox" /> Include both grip trials</label
+            ><input id="paired" type="checkbox" />
+            <span id="pairText">Include both grip trials</span></label
           >
           <label
             >Camera set<select id="bank">
@@ -200,7 +220,7 @@
           >
           <label>Variations<input id="countVariants" type="number" value="1" min="1" max="256" /></label>
           <label
-            >First seed<input
+            >Visual seed<input
               id="startSeed"
               type="number"
               min="0"

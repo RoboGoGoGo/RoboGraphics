@@ -104,3 +104,32 @@ def test_cancel_never_publishes_partial_data(tmp_path, studio):
     with pytest.raises(CancelledError):
         generate(studio, {"scene": "kitchen"}, path, stop)
     assert not path.exists()
+
+
+def test_fresh_physics_preserves_controls_and_contacts(tmp_path, studio):
+    pytest.importorskip("robophysics.diversity")
+    path = tmp_path / "live.zip"
+    p = {
+        "scene": "kitchen",
+        "variationMode": "physics",
+        "physicsSeed": "42",
+        "count": "2",
+        "paired": "1",
+    }
+    generate(studio, p, path, lambda *_: None)
+    rows = manifest(path)
+    assert [r["physics_seed"] for r in rows] == [42, 42, 43, 43]
+    assert len({r["start_group"] for r in rows}) == 2
+    assert len({r["physics_model"] for r in rows}) == 2
+    assert len({r["seed"] for r in rows}) == 1
+    assert rows[0]["pair"] == rows[1]["pair"] != rows[2]["pair"]
+    np.testing.assert_array_equal(read(path, {}), read(path, {"episode": 1}))
+    assert not np.array_equal(read(path, {"frame": 16}), read(path, {"episode": 1, "frame": 16}))
+    with ZipFile(path) as z:
+        folder = rows[0]["folder"]
+        spec = json.loads(z.read(folder + "/evaluation/physics.json"))
+        assert spec["seed"] == 42 and spec["example"] == "curved_pick"
+        log = json.loads(z.read(folder + "/evaluation/contacts.json"))
+        assert len(log) == 23 and any("impulse_Ns" in e for f in log for e in f)
+    with pytest.raises(ValueError, match="profile"):
+        generate(studio, dict(p, scene="beam"), tmp_path / "invalid.zip", lambda *_: None)

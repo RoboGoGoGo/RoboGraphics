@@ -599,7 +599,9 @@ function sceneInfo() {
         : "Local model";
   $("outcome").textContent = meta.outcome == null ? "" : meta.outcome ? "Success" : "Failure";
   $("outcome").className = meta.outcome === false ? "missed" : "";
-  $("pairOption").hidden = !meta.source?.outcome;
+  if (meta.gait) $("taskType").textContent = "8 worlds · 1 kHz";
+  $("modeOption").hidden = !meta.physicsProfile;
+  $("variationMode").value = "visual";
   document.querySelector("[data-view=top]").hidden = !meta.views.overhead;
   $("paired").checked = false;
   $("goal").textContent = meta.goal || "Inspect this model from multiple cameras.";
@@ -754,6 +756,14 @@ function applyVariant(v) {
 }
 function estimate() {
   if (!meta) return;
+  const live = $("variationMode").value !== "visual";
+  $("profileHint").textContent = live
+    ? "Runs RoboPhysics on export. The preview shows the original recording."
+    : "Reuses recorded motion. Only appearance varies.";
+  $("physicsOption").hidden = !live;
+  $("pairOption").hidden = !live && !meta.source?.outcome;
+  if ($("pairOption").hidden) $("paired").checked = false;
+  $("pairText").textContent = live ? "Include comparison control" : "Include both grip trials";
   const n = Number($("countVariants").value) * ($("paired").checked ? 2 : 1);
   $("estimate").textContent = meta.exportable
     ? (n * (meta.frames - 1)).toLocaleString() +
@@ -863,6 +873,7 @@ function setupPanels(catalog) {
     estimate();
     setGrid($("bank").value === "1");
   };
+  $("variationMode").onchange = estimate;
   $("paired").onchange = estimate;
   $("countVariants").oninput = estimate;
   $("intrinsics").onclick = async () => {
@@ -960,6 +971,7 @@ async function pollJob(data) {
 }
 $("generate").onclick = async () => {
   if (!meta?.exportable) return;
+  if (!$("physicsOption").hidden && !$("physicsSeed").reportValidity()) return;
   if (!$("countVariants").reportValidity() || !$("startSeed").reportValidity()) return;
   play(false);
   $("generate").disabled = true;
@@ -967,6 +979,8 @@ $("generate").onclick = async () => {
     ...state,
     resolution: $("resolution").value,
     count: $("countVariants").value,
+    variationMode: $("variationMode").value,
+    physicsSeed: $("physicsOption").hidden ? 0 : $("physicsSeed").value,
     variant: $("startSeed").value || -1,
     paired: $("paired").checked ? 1 : 0,
     allViews: $("bank").value,
@@ -1062,7 +1076,9 @@ async function selectEpisode(i, frame = 0) {
     record = data;
     $("stream").querySelector("[value=flow]").disabled = !data.flow;
     if (!data.flow && $("stream").value === "flow") $("stream").value = "rgb";
-    $("viewLabels").textContent = data.views.map(cap).join(" · ");
+    $("viewLabels").textContent =
+      data.views.map(cap).join(" · ") +
+      (row.variation_mode ? " · " + row.variation_mode + " · physics seed " + row.physics_seed : "");
     $("frame").max = row.steps;
     $("frame").value = Math.min(row.steps, frame);
     await loadFrame();
@@ -1086,7 +1102,8 @@ function fillRows(select = true) {
     const name = document.createElement("strong");
     name.textContent = i + 1 + " · " + row.task;
     const desc = document.createElement("span");
-    desc.textContent = row.trial + " · " + score;
+    desc.textContent =
+      row.trial + " · " + score + (row.variation_mode ? " · seed " + row.physics_seed : "");
     b.append(name, desc);
     b.onclick = () => selectEpisode(i);
     $("episodes").append(b);
