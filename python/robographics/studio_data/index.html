@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoboGraphics Studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/studio.css">
+<script defer src="/studio.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg width="31" height="34" viewBox="0 0 32 36" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M16 2 30 10v16l-14 8-14-8V10zM2 10l14 8 14-8M16 18v16M9 6l14 8v8l-7 4-7-4v-8l14-8"/></svg>
+    <strong>RoboGraphics</strong><span>Studio</span>
+  </div>
+  <div class="gpu"><i></i><span id="adapter">Connecting…</span></div>
+  <button id="help" aria-label="Help" title="Keyboard shortcuts" data-icon="help"></button>
+  <button id="export" class="accent" data-icon="download">Export <span>⌄</span></button>
+  <div id="downloads" hidden>
+    <button data-type="png" data-icon="image">Current view <small>PNG</small></button>
+    <button data-type="npz" data-icon="layers">All channels <small>NPZ</small></button>
+    <button data-type="clip" data-icon="video">Full animation <small>MP4</small></button>
+  </div>
+</header>
+<main>
+  <aside id="library">
+    <h2 data-icon="grid">Scenes <span class="number" id="count"></span></h2>
+    <div class="search" data-icon="search"><input id="search" autocomplete="off" type="search" placeholder="Find a scene" aria-label="Find a scene"></div>
+    <div id="list"></div>
+  </aside>
+  <section id="center">
+    <div class="title"><div><h1 id="name">Assembly bench</h1><p id="summary"></p></div>
+      <button id="expand" data-icon="expand" title="Focus view (F)" aria-label="Focus view"></button>
+    </div>
+    <nav id="channels" aria-label="Display channel">
+      <button data-channel="rgb" data-icon="image" class="selected">RGB</button>
+      <button data-channel="depth" data-icon="layers">Depth</button>
+      <button data-channel="instance" data-icon="cube">Instances</button>
+      <button data-channel="normal" data-icon="normal">Normals</button>
+    </nav>
+    <div id="stage">
+      <img id="view" alt="Rendered scene" draggable="false" hidden>
+      <span id="loading">Preparing view…</span>
+      <div id="pixel" hidden></div>
+    </div>
+    <div class="timeline">
+      <div class="times"><span id="time">0.00 s</span><span id="position"></span><span id="duration"></span></div>
+      <input type="range" id="scrub" min="0" max="50" value="0" step="1" aria-label="Frame">
+      <div class="row playback">
+        <select id="speed" aria-label="Playback speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+        <div class="transport">
+          <button id="prev" title="Previous frame (←)" aria-label="Previous frame" data-icon="prev"></button>
+          <button id="play" title="Play / pause (Space)" aria-label="Play" class="accent" data-icon="play"></button>
+          <button id="next" title="Next frame (→)" aria-label="Next frame" data-icon="next"></button>
+        </div>
+        <button id="loop" title="Loop playback" aria-label="Loop playback" aria-pressed="true" data-icon="loop"></button>
+      </div>
+    </div>
+    <div id="hint">Drag to orbit <b>·</b> Scroll to zoom <b>·</b> Click to inspect</div>
+  </section>
+  <aside id="controls">
+    <h2 data-icon="tune">Inspector<button id="reset" title="Reset settings (R)" data-icon="reset">Reset</button></h2>
+    <details open><summary>Camera</summary>
+      <div class="choices"><button data-view="home" class="selected">Default</button><button data-view="front">Front</button><button data-view="top">Top</button></div>
+      <div id="camera"></div>
+    </details>
+    <details open><summary>Lighting</summary>
+      <div class="choices"><button data-light="home" class="selected">Studio</button><button data-light="warm">Warm</button><button data-light="cool">Cool</button></div>
+      <div id="light"></div>
+    </details>
+    <details open><summary>Output</summary>
+      <label>Resolution<select id="size"><option value="small">640 × 400</option><option selected value="standard">960 × 600</option><option value="large">1600 × 1000</option></select></label>
+      <div class="stats"><span>Parts</span><output id="parts"></output><span>Triangles</span><output id="triangles"></output><span>Frame rate</span><output id="fps"></output></div>
+    </details>
+  </aside>
+</main>
+<div id="notice" hidden role="status"></div>
+<dialog id="shortcuts"><button id="close" aria-label="Close" data-icon="close"></button>
+  <h1>Studio controls</h1>
+  <p>Drag the render to orbit. Scroll to zoom. Select a pixel for its color, depth and instance ID.</p>
+  <dl><dt>Play or pause</dt><dd>Space</dd><dt>Step frame</dt><dd>← &nbsp; →</dd><dt>Switch channel</dt><dd>1 – 4</dd><dt>Reset settings</dt><dd>R</dd><dt>Focus view</dt><dd>F</dd></dl>
+  <p>Export a still, a clip or a NumPy archive with the four sensor channels and camera calibration.</p>
+</dialog>
+</body></html>

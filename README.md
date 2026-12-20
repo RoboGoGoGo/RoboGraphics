@@ -11,7 +11,35 @@ instructions, actions, masks and optical flow from matched RoboPhysics trials.
 
 The cabinet, hardware, gripper and workbench are original procedural models. The [mechanism geometry](python/robographics/models.py), [workbench](python/robographics/workbench.py) and [material shaders](src/render.wgsl) are included. These clips replay [RoboPhysics](https://github.com/RoboGoGoGo/RoboPhysics) poses at half speed with an orbiting camera. The renderer adds the cabinet, hardware and material finishes. The physics model uses a simple panel and a spherical probe. The pull is decorative, so it has no grasp or latch behavior.
 
-[Install](#install) · [Training data](#generate-robot-training-data) · [Visual variation](#lighting-and-visual-variation) · [Camera timing](#camera-timing-and-measurement-errors) · [Python example](#render-a-scene) · [Import models](#import-models) · [Camera outputs](#camera-outputs) · [Batched cameras](#batched-cameras) · [Independent worlds](#independent-worlds) · [CUDA tensors](#cuda-tensors) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
+[Open Studio](#open-robographics-studio) · [Install](#install) · [Training data](#generate-robot-training-data) · [Visual variation](#lighting-and-visual-variation) · [Camera timing](#camera-timing-and-measurement-errors) · [Python example](#render-a-scene) · [Import models](#import-models) · [Camera outputs](#camera-outputs) · [Batched cameras](#batched-cameras) · [Independent worlds](#independent-worlds) · [CUDA tensors](#cuda-tensors) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
+
+## Open RoboGraphics Studio
+
+Run `make run` from the checkout or install `python -m pip install '.[studio]'`
+and start `python -m robographics studio`. The browser connects to
+[localhost on port 8768](http://127.0.0.1:8768). Stop the server with Ctrl+C.
+
+![RoboGraphics Studio showing the assembly bench, timeline, sensor channels and camera controls](docs/studio.png)
+
+Select a scene, drag to orbit, scroll to zoom and click a pixel to read
+its instance, distance along the optical axis and RGB. Space starts or
+pauses playback. The arrow keys step through frames. Keys 1–4 switch
+channels. F enlarges the view and R resets the camera and lighting.
+Export a PNG, an MP4 of the selected channel or a calibrated NPZ with
+RGB, metric depth, instance IDs and world-space normals.
+
+Three built-in scenes work offline. `make run` also finds a sibling
+RoboPhysics checkout. To load its replay library or your own local model
+explicitly, run the command below with the desired options. Install the
+`assets` extra for mesh files. No models are uploaded.
+
+```sh
+python -m robographics studio --replays ../robophysics/docs/replays.zip --model docs/sensor.glb
+```
+
+For a remote GPU, use `make run ARGS=--no-browser` and forward port 8768
+over SSH. The server listens on loopback only. A Vulkan driver is still
+needed on the rendering machine.
 
 ## Install
 

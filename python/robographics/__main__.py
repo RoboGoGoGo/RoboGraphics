@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,10 @@ from .demo import MODELS, demo
 
 
 def main():
+    if sys.argv[1:2] == ["studio"]:
+        from .studio import main as studio
+
+        return studio(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name", nargs="?", choices=MODELS, default="door")
     parser.add_argument("--width", type=int, default=960)

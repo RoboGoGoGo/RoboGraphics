@@ -13,6 +13,7 @@ dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
 demo = ["pillow>=10"]
+studio = ["pillow>=10", "imageio-ffmpeg>=0.5"]
 assets = ["trimesh>=5.0", "pillow>=10"]
 viewer = ["pygame-ce>=2.5"]
 media = ["pillow>=10", "imageio-ffmpeg>=0.5"]
