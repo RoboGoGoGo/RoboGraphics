@@ -29,6 +29,7 @@ def main():
     p.add_argument("--height", type=int, default=240)
     p.add_argument("--steps", type=int, default=20)
     p.add_argument("--quality", choices=["training", "studio"], default="training")
+    p.add_argument("--chunk", type=int, help="Stream at most this many images per transfer")
     p.add_argument("--all", action="store_true", help="Include depth, IDs and normals")
     p.add_argument("--cuda", action="store_true", help="Return PyTorch CUDA tensors")
     p.add_argument("--scene", choices=("ball", "workbench"), default="ball")
@@ -68,7 +69,18 @@ def main():
             poses = poses_by_step[(offsets + step) % len(poses_by_step)].reshape(-1, 4, 4)
         else:
             poses[::2, 0, 3] = 0.14 * np.sin(phase + step * 0.1)
-        capture(worlds, bank, transforms=poses, rgb_only=not args.all)
+        if args.chunk:
+            for _start, images in renderer.iter_worlds(
+                worlds,
+                bank,
+                transforms=poses,
+                rgb_only=not args.all,
+                tensor=args.cuda,
+                chunk_size=args.chunk,
+            ):
+                del images
+        else:
+            capture(worlds, bank, transforms=poses, rgb_only=not args.all)
         if args.cuda:
             torch.cuda.current_stream().synchronize()
         durations.append(perf_counter() - t)

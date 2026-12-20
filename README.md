@@ -268,6 +268,22 @@ A single `Camera` broadcasts across worlds. Pass `rgb_only=True` for just the co
 
 Run `python examples/worlds.py --worlds 256` to benchmark a moving ball per stage, including pose upload and RGB readback. Add `--quality studio` for shadows or `--all` for all sensor channels.
 
+### Stream large world batches
+
+```python
+for start, frames in renderer.iter_worlds(worlds, cameras, chunk_size=8):
+    print(start, frames.rgb.shape)
+```
+
+Use a prepared `WorldBatch` and a shared camera or one camera per world.
+Results start at the zero-based world index `start`. Pass `rgb_only=True`
+for color alone or `tensor=True` for CUDA output. Consume each chunk
+before the next for bounded pixel storage. Finish the stream before
+another capture on the same renderer. Meshes and instance transforms
+for the entire batch stay resident. CUDA pose submissions also split at
+the available transfer capacity. To measure this path run
+`python examples/worlds.py --worlds 256 --chunk 32 --all --cuda`.
+
 ## CUDA tensors
 
 On Linux with an NVIDIA Vulkan driver and a CUDA-enabled PyTorch installation, use `device="cuda"` to enable tensor capture. The base package has no PyTorch dependency. The renderer checks that Vulkan and the current CUDA device refer to the same physical GPU. A mismatch raises an error.

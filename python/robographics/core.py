@@ -542,6 +542,7 @@ class Renderer:
         self.width, self.height = width, height
         self.adapter = self._gpu.adapter
         self._active = None
+        self._capture_id = 0
 
     @property
     def max_batch_size(self):
@@ -594,7 +595,12 @@ class Renderer:
                     self._versions[i] = mesh.version
         return worlds
 
-    def _inputs(self, source, cameras, transforms, *, tensor=False):
+    def _inputs(self, source, cameras, transforms, *, tensor=False, chunk_size=None):
+        limit = self.max_batch_size if chunk_size is None else chunk_size
+        if type(limit) is not int or not 1 <= limit <= self.max_batch_size:
+            raise ValueError(f"Expected chunk_size from 1 to {self.max_batch_size}")
+        self._capture_id += 1
+        capture = self._capture_id
         worlds = self._activate(source)
         cameras = self.prepare_cameras([cameras] if isinstance(cameras, Camera) else cameras)
         if len(worlds) > 1 and len(cameras) not in (1, len(worlds)):
@@ -622,8 +628,19 @@ class Renderer:
             self._cuda.prepare(worlds, transforms)
         else:
             worlds._update(transforms)
-        for start in range(0, count, self.max_batch_size):
-            stop = min(count, start + self.max_batch_size)
+        start = 0
+        while start < count:
+            if capture != self._capture_id:
+                raise RuntimeError("A different capture interrupted the world stream")
+            stop = min(count, start + limit)
+            if device_poses and len(worlds) > 1:
+                # Respect the shared Vulkan/CUDA buffer with heterogeneous placement counts.
+                from bisect import bisect_right
+
+                max_row = worlds._offsets[start] + self._cuda.capacity // worlds._rows.strides[0]
+                stop = bisect_right(worlds._offsets, max_row, start, stop + 1) - 1
+                if stop == start:
+                    raise ValueError("One world's transforms exceed the CUDA transfer buffer")
             a, b = (start, stop) if len(worlds) > 1 else (0, 1)
             lo, hi = worlds._offsets[a], worlds._offsets[b]
             if device_poses:
@@ -632,6 +649,7 @@ class Renderer:
             else:
                 rows = worlds._rows[lo:hi].tobytes()
             yield count, start, stop, uniforms[start:stop].tobytes(), rows, a
+            start = stop
 
     def _capture(self, source, cameras, full, transforms=None):
         output = None
@@ -673,6 +691,33 @@ class Renderer:
             self._gpu.render(uniforms, rows, full, first, True)
             self._cuda.copy(output, start, stop, full)
         return output
+
+    def iter_worlds(
+        self, worlds, cameras, *, transforms=None, rgb_only=False, chunk_size=None, tensor=False
+    ):
+        """Stream (start index, frames) without allocating all images at once.
+
+        Consume in order before starting another capture on this renderer.
+        Geometry, lighting and poses are sampled once per stream.
+        """
+        if not isinstance(worlds, WorldBatch):
+            raise TypeError("Call prepare_worlds first")
+        if tensor and self._cuda is None:
+            raise RuntimeError("Create Renderer with device='cuda' for tensor output")
+        full = not rgb_only
+        for _, start, stop, uniforms, rows, first in self._inputs(
+            worlds, cameras, transforms, tensor=tensor, chunk_size=chunk_size
+        ):
+            n = stop - start
+            if tensor:
+                output = self._cuda.allocate(n, full)
+                self._gpu.render(uniforms, rows, full, first, True)
+                self._cuda.copy(output, 0, n, full)
+            else:
+                data = self._gpu.render(uniforms, rows, full, first, False)
+                chunk = self._decode(data, n, full)
+                output = chunk if full else chunk[0]
+            yield start, output
 
     def render_worlds(self, worlds, cameras, *, transforms=None, rgb_only=False):
         """Capture independent worlds with one shared camera or one per world."""
