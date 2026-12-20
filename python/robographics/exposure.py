@@ -34,13 +34,18 @@ class Shutter:
             lag = self.readout_s * (self.bands - i - 1) / max(1, self.bands - 1)
             yield i * height // self.bands, (i + 1) * height // self.bands, max(0.0, seconds - lag)
 
-    def render(self, renderer, scene, cameras, seconds, set_time):
+    def render(self, renderer, scene, cameras, seconds, set_time, *, photo=None):
         """Render simultaneous views. set_time(s) must place the scene at absolute time s.
 
         For moving cameras pass a callback cameras(s) returning the views at s.
         Depth, IDs and normals come from the last sample of each band.
         """
-        if not callable(cameras):
+        if photo is not None:
+            from .photography import photograph
+
+            if not callable(cameras):
+                cameras = tuple(cameras)
+        elif not callable(cameras):
             cameras = renderer.prepare_cameras(cameras)
         output = None
         try:
@@ -54,12 +59,18 @@ class Shutter:
                     )
                     set_time(t)
                     views = cameras(t) if callable(cameras) else cameras
+                    if photo is not None:
+                        rgb = photograph(
+                            scene, views, width=renderer.width, height=renderer.height, **photo
+                        )
                     if j + 1 == self.samples:
                         frame = renderer.render_batch(scene, views)
+                        if photo is not None:
+                            frame = frame._replace(rgb=rgb)
                         if self.samples == self.bands == 1:
                             return frame
                         rgb = frame.rgb
-                    else:
+                    elif photo is None:
                         rgb = renderer.rgb_batch(scene, views)
                     rgb_sum += (rgb[:, rows].astype(np.float32) / 255.0) ** 2.2
                 if output is None:

@@ -41,6 +41,41 @@ For a remote GPU, use `make run ARGS=--no-browser` and forward port 8768
 over SSH. The server listens on loopback only. A Vulkan driver is still
 needed on the rendering machine.
 
+### Path-traced RGB
+
+Install Blender 4.5 with Cycles and the `studio` extra. Put `blender` on
+PATH or set `ROBOGRAPHICS_BLENDER` to its executable. Studio then shows
+**Export → Path-traced RGB**. Pick a quality, or click an object in the
+viewport first and enable glass for that part. Preview stays interactive
+using the GPU rasterizer. Photos use a separate background process and can
+take seconds or minutes. Run `make run ARGS="--photo-device CUDA"` for
+NVIDIA hardware or leave the default CPU setting. Use `--environment room.exr`
+for a local equirectangular HDR panorama. The default uses Blender's studio EXR.
+
+![Path-traced parallel gripper with a refracting glass ball](docs/glass.png)
+
+```python
+from robographics.demo import demo
+from robographics.photography import GLASS, photograph
+
+rig, motion = demo("gripper")
+motion.apply(rig, 19)
+rgb = photograph(rig.scene, rig.camera, samples=24, materials={3: GLASS})
+```
+
+`photograph` returns a stack of uint8 RGB images in camera order. It uses
+the calibrated perspective views, current meshes and scene light, indirect
+illumination, reflections and dielectric transmission. Liquid surfaces use
+a water material. `OpticalMaterial` controls roughness, index of refraction,
+transmission, fine surface wear and a tangent-space normal map for UV meshes.
+Use closed geometry for solid glass. The override changes appearance only.
+
+For selected training episodes pass `photo={"samples": 16, "materials": {3: GLASS}}`
+to `append` or pass `--photo CPU` to `robographics.training`. Each exposure
+sample launches one job for all its cameras. Depth, masks, normals and flow
+use the rasterized front surface, including at glass. They do not follow
+refracted rays. Edge antialiasing and tone mapping differ from the preview.
+
 ## Install
 
 The project builds from source. Use Python 3.10 or newer, a recent stable Rust toolchain with Cargo, a native linker and a working graphics driver. On Linux the Vulkan loader and a compatible Vulkan driver must be visible to the process. The tested platform is Linux x86-64 with NVIDIA Vulkan.
@@ -550,7 +585,7 @@ maturin build --release --locked
 
 ### Current limits
 
-Each renderer has a fixed resolution. Independent worlds use one camera each per call. CUDA tensor output requires Linux, PyTorch and matching Vulkan and NVIDIA devices. Models are static triangle meshes with rigid motion. Skinning, animation tracks, normal maps, blended transparent surfaces, native CAD solids and browser rendering are outside the current implementation. Camera images are synthetic. Lens distortion, sensor noise and calibration accuracy against hardware are unverified.
+Each renderer has a fixed resolution. Independent worlds use one camera each per call. CUDA tensor output requires Linux, PyTorch and matching Vulkan and NVIDIA devices. Imported assets use static triangle meshes. Animated geometry can be supplied through dynamic meshes and motion recordings. Skinning, imported animation tracks and native CAD solids are unsupported. Studio renders on the host. Tangent-space normal maps and refractive surfaces require the optional photo backend. Camera images are synthetic. Lens distortion, sensor noise and calibration accuracy against hardware are unverified.
 
 ## Licensing of original work
 

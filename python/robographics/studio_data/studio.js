@@ -141,7 +141,14 @@ function reset(){
   highlight("[data-view]","view","home");
   controls();refresh();
 }
+function glassTarget(id=0){
+  $("glass").disabled=!id;
+  $("glass").checked=false;
+  $("glass").value=id;
+  $("glassName").textContent=id?"Glass on part "+id:"Pick a part for glass";
+}
 async function choose(key){
+  glassTarget();
   const current=++seq;play(false);meta=null;
   state.scene=key;state.frame=0;
   $("loading").hidden=false;$("pixel").hidden=true;
@@ -241,6 +248,7 @@ view.onpointerup=async e=>{
   try{
     const v=await (await get("inspect?"+query+"&x="+x+"&y="+y)).json();
     if(query!==lastParams)return;
+    glassTarget(v.depth?v.instance:0);
     $("pixel").textContent=(v.name||("ID "+v.instance))+"   ·   "+(v.depth?v.depth.toFixed(4)+" m":"Background")+"   ·   RGB "+v.rgb.join(" ");
     $("pixel").hidden=false;
   }catch(e){note(e.message);}
@@ -252,16 +260,22 @@ $("stage").addEventListener("wheel",e=>{
   highlight("[data-view]","view","");controls();refresh();
 },{passive:false});
 $("export").onclick=()=>{play(false);$("downloads").hidden=!$("downloads").hidden;};
-document.addEventListener("click",e=>{if(!e.target.closest("#export"))$("downloads").hidden=true;});
+document.addEventListener("click",e=>{if(!e.target.closest("#export,#photoOptions label"))$("downloads").hidden=true;});
 all("[data-type]").forEach(el=>el.onclick=async()=>{
   if(!meta)return;
   const type=el.dataset.type, scene=state.scene, channel=state.channel, frame=state.frame;
-  $("export").disabled=true;note(type==="clip"?"Rendering animation…":"Preparing download…",0);
+  $("downloads").hidden=true;
+  $("export").disabled=true;note(type==="photo"?"Path tracing RGB…":type==="clip"?"Rendering animation…":"Preparing download…",0);
   try{
-    const data=await get(type+"?"+params());
+    const query=new URLSearchParams(state);
+    if(type==="photo"){
+      query.set("samples",$("samples").value);
+      if($("glass").checked)query.set("glass",$("glass").value);
+    }
+    const data=await get(type+"?"+query);
     const link=document.createElement("a");
     link.href=URL.createObjectURL(await data.blob());
-    link.download=scene+"-"+channel+"-"+frame+"."+(type==="clip"?"mp4":type);
+    link.download=scene+"-"+(type==="photo"?"photo":channel)+"-"+frame+"."+(type==="clip"?"mp4":type==="photo"?"png":type);
     link.click();setTimeout(()=>URL.revokeObjectURL(link.href),60000);
     note("Download ready",1800);
   }catch(e){note(e.message);}
@@ -277,6 +291,7 @@ window.addEventListener("keydown",e=>{
 (async()=>{
   try{
     const catalog=await (await get("catalog")).json();
+    $("photoOptions").hidden=!catalog.photo;
     items=catalog.items;
     $("adapter").textContent=catalog.adapter.replace(" (Vulkan)","");
     list();await choose(state.scene);

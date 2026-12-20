@@ -112,6 +112,7 @@ def _episode(
     bonds=None,
     rig=None,
     tracking=None,
+    photo=None,
 ):
     """Write one viewer.record trajectory. Cameras are named; optional mounts are local to poses."""
     if bonds is not None and rig is not None:
@@ -236,10 +237,10 @@ def _episode(
         )
 
     poses = {}
-    bank = mounted if mounts else renderer.prepare_cameras(views)
+    bank = mounted if mounts else (views if photo is not None else renderer.prepare_cameras(views))
     previous = None
     for i in range(n + 1):
-        batch = shutter.render(renderer, scene, bank, i / motion.hz, place)
+        batch = shutter.render(renderer, scene, bank, i / motion.hz, place, photo=photo)
         if mounts and shutter.readout_s:
             record = []
             for lo, hi, t in shutter.times(i / motion.hz, renderer.height):
@@ -321,6 +322,8 @@ def _episode(
             "mounts": mounts,
             "calibration": cal_history,
             "band_calibration": bands,
+            "color_renderer": "cycles" if photo is not None else "wgpu",
+            "geometry": "rasterized front surface",
             "quality": "training" if renderer._training else "studio",
             "adapter": renderer.adapter,
             "effects": asdict(effects),
@@ -363,6 +366,7 @@ def export_pairs(
     shutter=_GLOBAL,
     effects=_IDEAL,
     quality="studio",
+    photo=None,
 ):
     """Verify each recorded control sequence against RoboPhysics before committing its images."""
     from robophysics.viewer import record
@@ -448,6 +452,7 @@ def export_pairs(
                     },
                     domain=domain,
                     shutter=shutter,
+                    photo=photo,
                     effects=effects,
                     bonds=bonds,
                     source_spec=spec,
@@ -512,7 +517,13 @@ def main():
     parser.add_argument("--randomize", action="store_true")
     parser.add_argument("--noise", action="store_true")
     parser.add_argument("--quality", choices=("training", "studio"), default="studio")
+    parser.add_argument(
+        "--photo", choices=("CPU", "CUDA", "OPTIX"), help="Path-trace RGB for every sample (slow)"
+    )
+    parser.add_argument("--environment", type=Path)
     args = parser.parse_args()
+    if args.environment and not args.photo:
+        parser.error("--environment requires --photo")
     effects = (
         SensorEffects(
             shot_noise=0.25,
@@ -531,6 +542,7 @@ def main():
         randomize=args.randomize,
         effects=effects,
         quality=args.quality,
+        photo={"device": args.photo, "environment": args.environment} if args.photo else None,
     )
     print(f"Wrote {n} episodes and {total} transitions to {args.output}")
 

@@ -20,6 +20,7 @@ import numpy as np
 from .core import Camera, Light, Renderer
 from .demo import demo
 from .motion import Motion, Rig, collision_rig
+from .photography import GLASS, executable, photograph
 from .viewer import orbit
 
 SCENES = {
@@ -88,7 +89,9 @@ def _image(rgb, ext):
 
 
 class Studio:
-    def __init__(self, archive=None, models=()):
+    def __init__(self, archive=None, models=(), *, environment=None, device="CPU"):
+        self.environment = environment
+        self.device = device
         self.titles = dict(SCENES)
         self.archive = archive
         self.models = {}
@@ -178,6 +181,7 @@ class Studio:
         if path == "/catalog":
             return {
                 "items": [[k, v[0]] for k, v in self.titles.items()],
+                "photo": bool(executable()),
                 "adapter": self.renderer("standard").adapter,
             }
         rig, motion, _ = self.load(key)
@@ -201,6 +205,19 @@ class Studio:
             p = {"scene": key, "size": "thumb", "frame": len(motion.frames) // 3}
         frame, cam = self.render(p)
         h, w = frame.depth.shape
+        if path == "/photo":
+            ident = _number(p, "glass", 0, 0, 2**24 - 1, True)
+            rgb = photograph(
+                rig.scene,
+                cam,
+                width=w,
+                height=h,
+                samples=_number(p, "samples", 16, 1, 64, True),
+                environment=self.environment,
+                device=self.device,
+                materials={ident: GLASS} if ident else None,
+            )
+            return _image(rgb[0], "PNG"), "image/png", "photo.png"
         if path == "/inspect":
             x = _number(p, "x", -1, 0, w - 1, True)
             y = _number(p, "y", -1, 0, h - 1, True)
@@ -293,6 +310,7 @@ def server(studio, port):
                     "/catalog",
                     "/scene",
                     "/thumb",
+                    "/photo",
                     "/preview",
                     "/inspect",
                     "/png",
@@ -348,9 +366,21 @@ def main(argv=None):
     parser.add_argument(
         "--model", type=Path, action="append", default=[], help="Local GLB, glTF, OBJ or STL"
     )
+    parser.add_argument(
+        "--environment", type=Path, help="Local equirectangular HDR or EXR for photos"
+    )
+    parser.add_argument("--photo-device", choices=("CPU", "CUDA", "OPTIX"), default="CPU")
     args = parser.parse_args(argv)
     try:
-        with server(Studio(args.replays or _archive(), args.model), args.port) as http:
+        with server(
+            Studio(
+                args.replays or _archive(),
+                args.model,
+                environment=args.environment,
+                device=args.photo_device,
+            ),
+            args.port,
+        ) as http:
             url = f"http://127.0.0.1:{http.server_port}/"
             print(f"RoboGraphics Studio  {url}   Ctrl+C to stop", flush=True)
             if not args.no_browser:

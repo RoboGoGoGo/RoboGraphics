@@ -19,6 +19,11 @@
   <button id="export" class="accent" data-icon="download">Export <span>⌄</span></button>
   <div id="downloads" hidden>
     <button data-type="png" data-icon="image">Current view <small>PNG</small></button>
+    <div id="photoOptions" hidden>
+      <button data-type="photo" data-icon="image" title="Render color with Cycles, indirect light and reflections">Path-traced RGB <small>PNG</small></button>
+      <label>Quality <select id="samples"><option value="4">Draft</option><option value="16" selected>Standard</option><option value="64">High</option></select></label>
+      <label title="Click a part in the viewport first"><input id="glass" type="checkbox" disabled><span id="glassName">Pick a part for glass</span></label>
+    </div>
     <button data-type="npz" data-icon="layers">All channels <small>NPZ</small></button>
     <button data-type="clip" data-icon="video">Full animation <small>MP4</small></button>
   </div>

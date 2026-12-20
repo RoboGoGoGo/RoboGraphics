@@ -23,6 +23,11 @@ button svg,.search svg,h2 svg{width:17px;height:17px;flex:none}
 #downloads{position:absolute;right:20px;top:55px;padding:6px;width:219px}
 #downloads button{width:100%;justify-content:start;padding:10px;color:var(--text)}
 #downloads small{margin-left:auto;color:var(--muted)}
+#photoOptions{border-block:1px solid #393f44;padding:4px 0 8px}
+#photoOptions label{display:flex;gap:7px;align-items:center;padding:4px 10px;color:var(--muted);font-size:12px}
+#photoOptions select{margin-left:auto}
+#glass{accent-color:var(--accent)}
+#glassName{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #downloads button:hover{background:#373e44}
 main{flex:1;min-height:0;display:grid;grid-template-columns:clamp(205px,17vw,260px) minmax(0,1fr) clamp(242px,20vw,320px)}
 aside{background:var(--panel);overflow:auto;scrollbar-width:thin;scrollbar-color:#42484d transparent}
