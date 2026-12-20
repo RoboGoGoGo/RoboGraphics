@@ -20,18 +20,19 @@ from zipfile import ZipFile
 import numpy as np
 
 from .core import Camera, Frame, Light, Renderer
-from .demo import demo
+from .gallery import FEATURES, bindings, featured, recording
 from .motion import Motion, Rig, collision_rig
 from .photography import GLASS, executable, photograph
 from .sensors import sensor_profile
 from .viewer import orbit
 
 SCENES = {
+    **FEATURES,
     "workbench": (
         "Assembly bench",
-        "Follow the gripper as it lifts a ball at the inspection station.",
+        "Watch the jaws close around a ball at the inspection station.",
     ),
-    "gripper": ("Parallel gripper", "Watch the jaws close around the free ball and lift it."),
+    "gripper": ("Parallel gripper", "Watch the jaws close around the free ball."),
     "door": ("Cabinet door", "Follow the probe as it pushes the hinged door open."),
 }
 SIZES = {"small": (640, 400), "standard": (960, 600), "large": (1600, 1000), "thumb": (240, 150)}
@@ -138,8 +139,11 @@ class Studio:
                         )
 
     def _load(self, key):
-        if key in SCENES:
-            rig, motion = demo(key)
+        data = None
+        if key in ("beam", "cascade"):
+            data = recording(key)
+        elif key in SCENES:
+            rig, motion, data = featured(key)
         elif key in self.models:
             from .assets import load_asset
 
@@ -153,10 +157,13 @@ class Studio:
             marker = '<script id="data" type="application/json">'
             data = json.loads(html.split(marker, 1)[1].split("</script>", 1)[0])["run"]
             self.titles[key] = (self.titles[key][0], data["instruction"])
-            motion = Motion.from_record(data)
-            rig = collision_rig(data, *_fit(_replay_bounds(data, motion)))
         else:
             raise ValueError("Unknown scene")
+        if key in self.entries or key in ("beam", "cascade"):
+            motion = Motion.from_record(data)
+            rig = collision_rig(data, *_fit(_replay_bounds(data, motion)))
+        rig.recording = data
+        rig.tracking = bindings(rig, motion)
         return rig, motion, rig.scene.light
 
     def _renderer(self, size):

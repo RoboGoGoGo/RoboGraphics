@@ -28,6 +28,23 @@ to detach or `--stop` to stop a server started from the same directory.
 
 ![RoboGraphics Studio showing the assembly bench, timeline, sensor channels and camera controls](docs/studio.png)
 
+The gallery includes two attempts at the same relay transfer. The front
+SCARA uses a 3 N closing limit per jaw in **Warehouse transfer** and 0.05 N
+in **Missed grasp**. The second trial misses the grasp. The adjacent arms
+are parked. Each 10 Hz sample retains all 25 six-axis effort commands
+applied at 250 Hz. The score is a binary terminal pass. In **Kitchen pickup**
+a vacuum cup lifts a spherical payload dressed as an orange. The countertop,
+warehouse racks and other props are visual context. **Water channel** and
+**Flexible beam** use changing geometry from recorded simulation.
+
+[Rebuild the gallery](examples/record_gallery.py) with the sibling packages
+on PYTHONPATH. The bundled `data/gallery.zip` adapts native part geometry from
+[RoboAssets](https://github.com/RoboGoGoGo/RoboAssets/tree/4e229a044288c10a1d15179aa47a09cac381db45),
+[RoboScenario's SCARA trials](https://github.com/RoboGoGoGo/RoboScenario/tree/9525908a943561325669ed2b6a76e8da53da6b07)
+and [RoboPhysics recordings](https://github.com/RoboGoGoGo/RoboPhysics/tree/a173ab1fa8bb69e933cb903ffacc46e39df7bb8d)
+by RoboGoGoGo. Geometry and recordings are repacked under
+[CC BY 4.0](LICENSE-CONTENT) with link poses, controls and additional scenery.
+
 Select a scene, drag to orbit, scroll to zoom and click a pixel to read
 its instance, distance along the optical axis and RGB. Space starts or
 pauses playback. The arrow keys step through frames. Keys 1–4 switch
