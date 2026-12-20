@@ -1,5 +1,83 @@
 # Robot observations and actions
 
+## Live batched feedback
+
+Install both RoboGraphics and RoboPhysics. The CUDA path needs the CUDA
+dependencies of both packages and a compatible Vulkan renderer. The CPU
+option uses NumPy physics with ordinary renderer readback.
+
+```sh
+python -m robographics.collection lifts.zip --worlds 16 --cycles 3 --seed 1057
+```
+
+This records the cooperative grippers and a freely moving crate at 25 Hz.
+Each lane changes payload density, link density and friction. Odd lanes start
+with an intentionally short squeeze. Both pads must carry load to proceed.
+Missed attempts trigger release, repositioning and a stronger grasp. The
+expert uses simulated crate height. A vision policy can learn from the
+camera, joint observations and target positions without access to that signal.
+
+```python
+from robographics.collection import intervals
+
+for row in intervals("lifts.zip"):
+    lane, step = row["lane"], row["step"]
+    instruction = row["instruction"]
+    rgb = row["observation"]["rgb"]
+    action = row["action"]
+    next_rgb = row["next_observation"]["rgb"]
+```
+
+Rows are interleaved by lane within each time step. Group by lane to form
+episodes. `successful_only=True` keeps complete episodes including their
+recovery attempts. The default also keeps terminal failures. Force is the
+mean contact force on each pad in world axes over the commanded interval.
+Use it as an outcome or as an input to the following step. Instance IDs,
+crate position and rotation are separate ground truth.
+
+The ZIP manifest contains per-lane lengths, physical parameters, the source
+task, ordered action channels, instance labels, phase names and actual camera
+calibration. Its top-level instruction, timing, camera and lengths describe
+the repeated recording. The nested physics config describes the source
+single-lift task. Each NPZ chunk contains T intervals and T+1 observations.
+The end frame is repeated as the next chunk's start. Exclude padded intervals
+with `valid`. The reader does this automatically.
+
+For other rigid scenes, `RigBatch(renderer, rig, count, names=...)` in
+`robographics.collection` composes the local visual transforms with named
+[lanes, 4, 4] matrices from `WorldBatch.poses(links=True)`. Map rig parent
+names to physics keys with `names`. With `device="cuda"` the placement
+matrices go directly to `render_tensor`. Episode termination and validation
+still synchronize with the host. Archive writes read each chunk back.
+
+### Compare contact assumptions
+
+[Watch a matched run](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/contact-patches.mp4)
+or reproduce it with the media extra. The two recordings use the same
+controller and sampled dynamics with different contact radii. The point
+model allows the box to rotate between the fingertips. The 5 mm patch
+resists twisting. In the clip the left lane ends with a tipped crate after
+two placements and the right lane completes six. The last frame stays visible
+after a lane terminates. The bars show absolute mean pad force along x over
+the preceding interval. The camera view shows the resulting state.
+
+```sh
+for r in 0 .005; do
+  python -m robographics.collection "contact-$r.zip" --worlds 2 --cycles 6 \
+    --width 448 --height 336 --seed 37 --patch-radius "$r"
+done
+python examples/compare_pads.py contact-0.zip contact-.005.zip comparison.mp4
+```
+
+In a separate 16-world run with seed 1057 and 5 mm patches all lanes completed
+three placements. The reader returned 1,627 valid transitions. Projecting the
+crate centre through the saved camera landed on a crate pixel with the front
+surface closer than the centre in every before and after image. This check
+covers this view of the scene. An occluded object may project behind another
+instance in other camera configurations.
+
+## Recorded episodes
+
 [Generate paired episodes](../README.md#generate-robot-training-data) with
 `python -m robographics.training` or record any RoboPhysics viewer run
 in Python. This example uses the actual moving probe as a camera mount.

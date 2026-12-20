@@ -157,6 +157,12 @@ with np.load("sensors.npz", allow_pickle=False) as frame:
 
 ## Generate robot training data
 
+With RoboPhysics installed, [collect repeated lift and release episodes](docs/training.md#live-batched-feedback)
+using `python -m robographics.collection lifts.zip --worlds 8 --cycles 3`.
+[Watch the point and finite contact comparison](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/contact-patches.mp4).
+Each lane includes calibrated RGB-D observations, force intervals, actions,
+failed attempts and recovery labels. Add `--device cpu` for NumPy physics.
+
 After [installing RoboGraphics](#install), run these commands in a fresh
 directory. They create the paired physics archive, replay each command,
 then capture a side view and an oblique view. Use new output paths.
