@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import os
+import sys
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -313,6 +315,7 @@ class Studio:
 
 
 def server(studio, port):
+    instance = os.environ.pop("ROBOGRAPHICS_STUDIO_INSTANCE", "foreground")
     worker = ThreadPoolExecutor(1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -366,6 +369,7 @@ def server(studio, port):
                 data = str(exc).encode()
                 status, mime = 400, "text/plain"
             self.send_response(status)
+            self.send_header("X-RoboGraphics-Studio", f"{os.getpid()}.{instance}")
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Render-Ms", str(round(1000 * (perf_counter() - now))))
@@ -394,7 +398,7 @@ def server(studio, port):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--port", default=8768, type=int)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--replays", type=Path, help="RoboPhysics docs/replays.zip")
@@ -405,8 +409,21 @@ def main(argv=None):
         "--environment", type=Path, help="Local equirectangular HDR or EXR for photos"
     )
     parser.add_argument("--photo-device", choices=("CPU", "CUDA", "OPTIX"), default="CPU")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--background", action="store_true", help="Start or reuse Studio and return to the shell"
+    )
+    mode.add_argument("--stop", action="store_true", help="Stop this checkout's background Studio")
+    argv = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(argv)
     try:
+        if args.background or args.stop:
+            from .launcher import manage
+
+            if not 1 <= args.port <= 65535:
+                parser.error("Choose a port from 1 to 65535")
+            manage(args, [v for v in argv if v != "--background"])
+            return
         with server(
             Studio(
                 args.replays or _archive(),

@@ -15,9 +15,16 @@ The cabinet, hardware, gripper and workbench are original procedural models. The
 
 ## Open RoboGraphics Studio
 
-Run `make run` from the checkout or install `python -m pip install '.[studio]'`
-and start `python -m robographics studio`. The browser connects to
-[localhost on port 8768](http://127.0.0.1:8768). Stop the server with Ctrl+C.
+Run `make run` to open [Studio on port 8768](http://127.0.0.1:8768)
+and get your terminal prompt back. Running it again reuses the active
+server and its settings. Use `make stop` before changing launch options.
+For another port, pass the same `PORT=8870` to both commands. Background
+logs are in `runs/studio/server-8768.log` for the default port.
+
+Use `make foreground` to see logs in the terminal and stop with Ctrl+C.
+With an installed package (`python -m pip install '.[studio]'`),
+`python -m robographics studio` runs in the foreground. Add `--background`
+to detach or `--stop` to stop a server started from the same directory.
 
 ![RoboGraphics Studio showing the assembly bench, timeline, sensor channels and camera controls](docs/studio.png)
 
