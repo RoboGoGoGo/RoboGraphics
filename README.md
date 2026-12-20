@@ -1,23 +1,22 @@
 # RoboGraphics
 
-**Render robot experiments in Python with synchronized color, depth, instance IDs and surface normals.** RoboGraphics uses a Rust renderer, wgpu and WGSL shaders. Run without a display, orbit an experiment in a desktop window, or supply your own rigid and deforming meshes.
-[Generate robot training data](#generate-robot-training-data) with calibrated views,
-instructions, actions, masks and optical flow from matched RoboPhysics trials.
+**Turn robot motion into synchronized camera observations and action sequences.**
+RoboGraphics renders RoboPhysics recordings and custom scenes with Rust, wgpu and WGSL.
+Inspect a grasp from a moving wrist camera, compare a failed attempt at the same instant,
+then [export both trials](docs/training.md) with instructions, controls, RGB-D and calibration.
 
-| [Cabinet door · MP4](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/door.mp4) | [Parallel gripper · MP4](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/gripper.mp4) |
-| --- | --- |
-| [![A rotary probe pushes open a framed oak cabinet door](docs/door.webp)](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/door.mp4) | [![Geared jaws close around an orange ball on a metal guide](docs/gripper.webp)](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/gripper.mp4) |
-| A spring-loaded panel follows its hinge. The orange probe pushes from inside. | Opposing pads move along the guide. The ball remains a free body in the simulation. |
+[![Studio playing a SCARA relay transfer in the warehouse](docs/studio.png)](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/studio-tour.mp4)
 
-The cabinet, hardware, gripper and workbench are original procedural models. The [mechanism geometry](python/robographics/models.py), [workbench](python/robographics/workbench.py) and [material shaders](src/render.wgsl) are included. These clips replay [RoboPhysics](https://github.com/RoboGoGoGo/RoboPhysics) poses at half speed with an orbiting camera. The renderer adds the cabinet, hardware and material finishes. The physics model uses a simple panel and a spherical probe. The pull is decorative, so it has no grasp or latch behavior.
+[Watch the 29-second tour](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/studio-tour.mp4) · [Explore the five Studio tools](docs/studio.md) · [Cabinet door clip](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/door.mp4) · [Parallel gripper clip](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/gripper.mp4)
 
 [Open Studio](#open-robographics-studio) · [Install](#install) · [Training data](#generate-robot-training-data) · [Visual variation](#lighting-and-visual-variation) · [Camera timing](#camera-timing-and-measurement-errors) · [Python example](#render-a-scene) · [Import models](#import-models) · [Camera outputs](#camera-outputs) · [Batched cameras](#batched-cameras) · [Independent worlds](#independent-worlds) · [CUDA tensors](#cuda-tensors) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
 
 ## Open RoboGraphics Studio
 
-Run `make run` to open [Studio on port 8768](http://127.0.0.1:8768)
+Run `make robographics/run` from the RoboGoGoGo workspace or `make run` from this repository
+to open [Studio on port 8768](http://127.0.0.1:8768)
 and get your terminal prompt back. Running it again reuses the active
-server and its settings. Use `make stop` before changing launch options.
+server and its settings. Use `make robographics/stop` from the workspace or `make stop` here before changing launch options.
 For another port, pass the same `PORT=8870` to both commands. Background
 logs are in `runs/studio/server-8768.log` for the default port.
 
@@ -26,14 +25,18 @@ With an installed package (`python -m pip install '.[studio]'`),
 `python -m robographics studio` runs in the foreground. Add `--background`
 to detach or `--stop` to stop a server started from the same directory.
 
-![RoboGraphics Studio showing the assembly bench, timeline, sensor channels and camera controls](docs/studio.png)
+[Gallery](docs/studio.md#gallery) has nine offline demonstrations. Camera Studio renders
+four synchronized views. Rendering Lab compares materials, lighting and sensor settings.
+Data Generator saves training ZIPs and opens the recorded observations alongside the actions.
+Performance measures capture times on your local GPU.
 
 The gallery includes two attempts at the same relay transfer. The front
 SCARA uses a 3 N closing limit per jaw in **Warehouse transfer** and 0.05 N
 in **Missed grasp**. The second trial misses the grasp. The adjacent arms
-are parked. Each 10 Hz sample retains all 25 six-axis effort commands
-applied at 250 Hz. The score is a binary terminal pass. In **Kitchen pickup**
-a vacuum cup lifts a spherical payload dressed as an orange. The countertop,
+are parked. **Twin picking cells** shows both independent trials side by side
+with separate wrist cameras. Each 10 Hz sample from one arm retains all 25
+six-axis effort commands applied at 250 Hz. The score is a binary terminal pass.
+In **Kitchen pickup** a vacuum cup lifts a spherical payload dressed as an orange. The countertop,
 warehouse racks and other props are visual context. **Water channel** and
 **Flexible beam** use changing geometry from recorded simulation.
 
@@ -47,13 +50,13 @@ by RoboGoGoGo. Geometry and recordings are repacked under
 
 Select a scene, drag to orbit, scroll to zoom and click a pixel to read
 its instance, distance along the optical axis and RGB. Space starts or
-pauses playback. The arrow keys step through frames. Keys 1–4 switch
+pauses playback. The arrow keys step through frames. Keys 1–5 switch
 channels. F enlarges the view and R resets the camera and lighting.
 Export a PNG, an MP4 of the selected channel or a calibrated NPZ with
-RGB, metric depth, instance IDs and world-space normals.
+RGB, metric depth, instance IDs, world-space normals and forward optical
+flow where available. For complete sequences use **Data Generator → Generate ZIP**.
 
-Three built-in scenes work offline. `make run` also finds a sibling
-RoboPhysics checkout. To load its replay library or your own local model
+`make run` also finds a sibling RoboPhysics checkout. To load its replay library or your own local model
 explicitly, run the command below with the desired options. Install the
 `assets` extra for mesh files. No models are uploaded.
 
@@ -68,8 +71,9 @@ needed on the rendering machine.
 ### Path-traced RGB
 
 Install Blender 4.5 with Cycles and the `studio` extra. Put `blender` on
-PATH or set `ROBOGRAPHICS_BLENDER` to its executable. Studio then shows
-**Export → Path-traced RGB**. Pick a quality, or click an object in the
+PATH or set `ROBOGRAPHICS_BLENDER` to its executable. Studio then enables
+**Rendering Lab → Render comparison** and **Export → Path-traced RGB** in single view.
+Pick a quality, or click an object in the
 viewport first and enable glass for that part. Preview stays interactive
 using the GPU rasterizer. Photos use a separate background process and can
 take seconds or minutes. Run `make run ARGS="--photo-device CUDA"` for
@@ -687,7 +691,7 @@ python -m pytest -q
 maturin build --release --locked
 ```
 
-[Regenerate the pose recordings](examples/record.py) with `python examples/record.py` and RoboPhysics installed. [Rebuild the gallery](examples/gallery.py) with `python examples/gallery.py` and generate the four-camera clip with `python examples/workbench.py`. Use `maturin develop --release` after native changes.
+[Regenerate the pose recordings](examples/record.py) with `python examples/record.py` and RoboPhysics installed. [Render the mechanism clips](examples/gallery.py) with `python examples/gallery.py` and generate the four-camera clip with `python examples/workbench.py`. Use `maturin develop --release` after native changes.
 
 ### Current limits
 

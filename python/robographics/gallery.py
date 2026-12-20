@@ -16,6 +16,10 @@ from .shapes import box, cylinder, sphere
 FEATURES = {
     "warehouse": ("Warehouse transfer", "Move the left relay to the right target."),
     "kitchen": ("Kitchen pickup", "Lift the orange with the vacuum cup."),
+    "parallel": (
+        "Twin picking cells",
+        "Two independent SCARAs replay the strong and weak grips together.",
+    ),
     "weak": ("Missed grasp", "Same transfer with only 0.05 N per jaw."),
     "cascade": ("Water channel", "Follow the stream as it flows over two rocks."),
     "beam": ("Flexible beam", "Bend the tip of a deformable beam."),
@@ -25,8 +29,49 @@ ARCHIVE = Path(__file__).with_name("data") / "gallery.zip"
 
 
 def recording(key):
+    if key == "parallel":
+        return paired_cells(recording("warehouse"), recording("weak"))
     with ZipFile(ARCHIVE) as z:
         return json.loads(z.read(SOURCE.get(key, key) + ".json"))
+
+
+def paired_cells(a, b):
+    """Place independent recordings side by side. Preserve every effort in tick order."""
+    width = len(a["names"])
+
+    def combine(left, right):
+        return [
+            v
+            for i in range(0, len(left), width)
+            for v in left[i : i + width] + right[i : i + width]
+        ]
+
+    for key in ("actions", "names", "units", "high", "low"):
+        if key in ("actions", "names"):
+            a[key] = combine(["A." + v for v in a[key]], ["B." + v for v in b[key]])
+        else:
+            a[key] = combine(a[key], b[key])
+    a["mesh"].extend({"name": "B." + v["name"]} for v in b["mesh"])
+    for f, g in zip(a["frames"], b["frames"], strict=True):
+        if f["time"] != g["time"]:
+            raise ValueError("Mismatched camera times")
+        f["poses"].extend([[row[0] + 1.5, *row[1:]] for row in g["poses"]])
+        f["state"] += g["state"]
+        if f["action"] is not None:
+            f["action"] = combine(f["action"], g["action"])
+        f["success"] = f["success"] and g["success"]
+        f["reward"] = float(f["success"])
+    a["instruction"] = "Transfer the left relay in each cell to its right target."
+    a["task"] = "parallel-transfer"
+    a["source"] = {
+        "cells": [a["source"], b["source"]],
+        "control_hz": 250,
+        "joints": a["names"],
+        "command_order": "tick, cell, joint",
+        "reward": "both trials pass",
+        "offset_m": [1.5, 0, 0],
+    }
+    return a
 
 
 def _yaw(angle):
@@ -58,11 +103,12 @@ class Dressing:
     def round(self, name, m, xyz, r, h, parent=None):
         self.add(name, self.tube(r, h, min(0.0015, h * 0.2, r * 0.2)), m, pose(xyz), parent)
 
-    def asset(self, key, xyz=(0, 0, 0), angle=0, *, live=False, instance=None):
+    def asset(self, key, xyz=(0, 0, 0), angle=0, *, live=False, instance=None, prefix=""):
         with ZipFile(ARCHIVE) as z:
             data = json.loads(z.read(key + ".json"))
         root = pose(xyz, _yaw(angle))
         for link, index, mat, local in data["pieces"]:
+            link = prefix + link
             self.add(
                 instance or link, _mesh(index), Material(*mat), root @ local, link if live else None
             )
@@ -160,7 +206,8 @@ def warehouse(run):
     b.asset("bench")
     for key in ("scara_pick_robot", "left", "right"):
         b.asset(key, live=True)
-    for i, xy in enumerate(run["source"]["targets"].values()):
+    cells = run["source"].get("cells", [run["source"]])
+    for i, xy in enumerate(cells[0]["targets"].values()):
         b.block(
             "target " + str(i + 1), INK if i == 0 else ORANGE, (*xy, 0.7602), (0.084, 0.086, 0.0004)
         )
@@ -199,7 +246,20 @@ def warehouse(run):
     # Adjacent stations are idle visual context, independent of the scored trial.
     for j, x in enumerate((-1.5, 1.5)):
         b.asset("bench", (x, 0, 0), instance=f"station.{j}")
-        b.asset("scara_pick_robot", (x, 0, 0.76), instance=f"idle arm.{j}")
+        if j == 1 and len(cells) == 2:
+            rig.camera = Camera((1.13, -3.32, 1.93), (0.75, 0, 1.09), fovy=33)
+            rig.scene.light = Light((-0.55, -0.73, 1), (0.75, 0, 1), 2.6, 3.2)
+            for key in ("scara_pick_robot", "left", "right"):
+                b.asset(key, prefix="B.", live=True)
+            for i, xy in enumerate(cells[1]["targets"].values()):
+                b.block(
+                    f"B.target {i + 1}",
+                    INK if i == 0 else ORANGE,
+                    (xy[0] + x, xy[1], 0.7602),
+                    (0.084, 0.086, 0.0004),
+                )
+        else:
+            b.asset("scara_pick_robot", (x, 0, 0.76), instance=f"idle arm.{j}")
     for i in range(3):
         y = -0.23 + 0.205 * i
         name = f"bin.{i}"
@@ -225,7 +285,7 @@ def featured(key):
     run = recording(key)
     if key == "kitchen":
         rig = kitchen()
-    elif key in ("warehouse", "weak"):
+    elif key in ("warehouse", "weak", "parallel"):
         rig = warehouse(run)
     else:
         rig = MODELS[key]()

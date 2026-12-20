@@ -41,6 +41,25 @@ A rolling exposure renders the scene once per band and exposure sample.
 For event timing finer than a physics recording, record more frequently.
 Pose interpolation cannot recover an impact between samples.
 
+## Studio exports
+
+[Generate a paired ZIP in Studio](studio.md#data-generator). The ZIP uses the same
+layout as the Python writer. `task.json` includes `studio` settings for the scene,
+camera controls, resolution and visual variation. Consult the saved calibration for
+the actual camera poses at each observation.
+
+For the warehouse SCARA the camera runs at 10 Hz and the actuator commands at
+250 Hz. Reshape one 150-value action to `(25, 6)` in time order. Use the
+action names and units from `task.json`. Each row contains shoulder, elbow,
+quill, wrist and two jaw efforts. For **Twin picking cells**, reshape to
+`(25, 2, 6)` in tick, cell, joint order. The independent trials share a
+timeline and the combined success flag requires both transfers to pass.
+
+The warehouse pair shares a reset and a visual seed. Its 106 transitions
+include 53 from the failed trial. Use `samples(path, success_only=False)`
+to retain both. A batch of visual variations supplies more views of those
+same actions. It cannot establish generalization to new trajectories.
+
 ## Archive layout
 
 `manifest.json` lists the episodes in capture order. Use its `folder` field

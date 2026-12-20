@@ -1,92 +1,406 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RoboGraphics Studio</title>
-<link rel="icon" href="data:,">
-<link rel="stylesheet" href="/studio.css">
-<script defer src="/studio.js"></script>
-</head>
-<body>
-<header>
-  <div class="brand">
-    <svg width="31" height="34" viewBox="0 0 32 36" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M16 2 30 10v16l-14 8-14-8V10zM2 10l14 8 14-8M16 18v16M9 6l14 8v8l-7 4-7-4v-8l14-8"/></svg>
-    <strong>RoboGraphics</strong><span>Studio</span>
-  </div>
-  <div class="gpu"><i></i><span id="adapter">Connecting…</span></div>
-  <button id="help" aria-label="Help" title="Keyboard shortcuts" data-icon="help"></button>
-  <button id="export" class="accent" data-icon="download">Export <span>⌄</span></button>
-  <div id="downloads" hidden>
-    <button data-type="png" data-icon="image">Current view <small>PNG</small></button>
-    <div id="photoOptions" hidden>
-      <button data-type="photo" data-icon="image" title="Render color with Cycles, indirect light and reflections">Path-traced RGB <small>PNG</small></button>
-      <label>Quality <select id="samples"><option value="4">Draft</option><option value="16" selected>Standard</option><option value="64">High</option></select></label>
-      <label title="Click a part in the viewport first"><input id="glass" type="checkbox" disabled><span id="glassName">Pick a part for glass</span></label>
-    </div>
-    <button data-type="npz" data-icon="layers">All channels <small>NPZ</small></button>
-    <button data-type="clip" data-icon="video">Full animation <small>MP4</small></button>
-  </div>
-</header>
-<main>
-  <aside id="library">
-    <h2 data-icon="grid">Scenes <span class="number" id="count"></span></h2>
-    <div class="search" data-icon="search"><input id="search" autocomplete="off" type="search" placeholder="Find a scene" aria-label="Find a scene"></div>
-    <div id="list"></div>
-  </aside>
-  <section id="center">
-    <div class="title"><div><h1 id="name">Assembly bench</h1><p id="summary"></p></div>
-      <button id="expand" data-icon="expand" title="Focus view (F)" aria-label="Focus view"></button>
-    </div>
-    <nav id="channels" aria-label="Display channel">
-      <button data-channel="rgb" data-icon="image" class="selected">RGB</button>
-      <button data-channel="depth" data-icon="layers">Depth</button>
-      <button data-channel="instance" data-icon="cube">Instances</button>
-      <button data-channel="normal" data-icon="normal">Normals</button>
-    </nav>
-    <div id="stage">
-      <img id="view" alt="Rendered scene" draggable="false" hidden>
-      <span id="loading">Preparing view…</span>
-      <div id="pixel" hidden></div>
-    </div>
-    <div class="timeline">
-      <div class="times"><span id="time">0.00 s</span><span id="position"></span><span id="duration"></span></div>
-      <input type="range" id="scrub" min="0" max="50" value="0" step="1" aria-label="Frame">
-      <div class="row playback">
-        <select id="speed" aria-label="Playback speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
-        <div class="transport">
-          <button id="prev" title="Previous frame (←)" aria-label="Previous frame" data-icon="prev"></button>
-          <button id="play" title="Play / pause (Space)" aria-label="Play" class="accent" data-icon="play"></button>
-          <button id="next" title="Next frame (→)" aria-label="Next frame" data-icon="next"></button>
-        </div>
-        <button id="loop" title="Loop playback" aria-label="Loop playback" aria-pressed="true" data-icon="loop"></button>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RoboGraphics Studio</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/studio.css" />
+    <script defer src="/studio.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg
+          width="31"
+          height="34"
+          viewBox="0 0 32 36"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.1"
+          stroke-linejoin="round"
+        >
+          <path d="M16 2 30 10v16l-14 8-14-8V10zM2 10l14 8 14-8M16 18v16M9 6l14 8v8l-7 4-7-4v-8l14-8" />
+        </svg>
+        <strong>RoboGraphics</strong><span>Studio</span>
       </div>
-    </div>
-    <div id="hint">Drag to orbit <b>·</b> Scroll to zoom <b>·</b> Click to inspect</div>
-  </section>
-  <aside id="controls">
-    <h2 data-icon="tune">Inspector<button id="reset" title="Reset settings (R)" data-icon="reset">Reset</button></h2>
-    <details open><summary>Camera</summary>
-      <div class="choices"><button data-view="home" class="selected">Default</button><button data-view="front">Front</button><button data-view="top">Top</button></div>
-      <div id="camera"></div>
-    </details>
-    <details open><summary>Lighting</summary>
-      <div class="choices"><button data-light="home" class="selected">Studio</button><button data-light="warm">Warm</button><button data-light="cool">Cool</button></div>
-      <div id="light"></div>
-    </details>
-    <details open><summary>Output</summary>
-      <label>Resolution<select id="size"><option value="small">640 × 400</option><option selected value="standard">960 × 600</option><option value="large">1600 × 1000</option></select></label>
-      <label>Sensor<select id="sensor" title="Add calibrated noise, optical blur and motion exposure to RGB-D"><option value="ideal">Ideal</option><option value="freiburg1-room">Freiburg RGB-D</option></select></label>
-      <div class="stats"><span>Parts</span><output id="parts"></output><span>Triangles</span><output id="triangles"></output><span>Frame rate</span><output id="fps"></output></div>
-    </details>
-  </aside>
-</main>
-<div id="notice" hidden role="status"></div>
-<dialog id="shortcuts"><button id="close" aria-label="Close" data-icon="close"></button>
-  <h1>Studio controls</h1>
-  <p>Drag the render to orbit. Scroll to zoom. Select a pixel for its color, depth and instance ID.</p>
-  <dl><dt>Play or pause</dt><dd>Space</dd><dt>Step frame</dt><dd>← &nbsp; →</dd><dt>Switch channel</dt><dd>1 – 4</dd><dt>Reset settings</dt><dd>R</dd><dt>Focus view</dt><dd>F</dd></dl>
-  <p>Output → Sensor adds noise and motion blur from an RGB-D recording. Choose Ideal for faster playback.</p>
-  <p>Export a still, a clip or a NumPy archive with the four sensor channels and camera calibration. With Blender installed, pick a part and choose Export → Path-traced RGB to try glass.</p>
-</dialog>
-</body></html>
+      <nav id="pages" aria-label="Studio sections">
+        <button data-page="gallery" data-icon="grid" class="selected">Gallery</button>
+        <button data-page="cameras" data-icon="camera">Camera Studio</button>
+        <button data-page="lab" data-icon="tune">Rendering Lab</button>
+        <button data-page="data" data-icon="layers">Data Generator</button>
+        <button data-page="performance" data-icon="chart">Performance</button>
+      </nav>
+      <div class="gpu"><i></i><span id="adapter">Connecting…</span></div>
+      <button id="help" aria-label="Help" title="Keyboard shortcuts" data-icon="help"></button>
+      <button id="export" class="accent" data-icon="download">Export <span>⌄</span></button>
+      <div id="downloads" hidden>
+        <button data-type="png" data-icon="image">Current view <small>PNG</small></button>
+        <div id="photoOptions" hidden>
+          <button
+            data-type="photo"
+            data-icon="image"
+            title="Render color with Cycles, indirect light and reflections"
+          >
+            Path-traced RGB <small>PNG</small>
+          </button>
+          <label
+            >Quality
+            <select id="samples">
+              <option value="4">Draft</option>
+              <option value="16" selected>Standard</option>
+              <option value="64">High</option>
+            </select></label
+          >
+          <label title="Click a part in the viewport first"
+            ><input id="glass" type="checkbox" disabled /><span id="glassName"
+              >Pick a part for glass</span
+            ></label
+          >
+        </div>
+        <button data-type="npz" data-icon="layers">All channels <small>NPZ</small></button>
+        <button data-type="clip" data-icon="video">Full animation <small>MP4</small></button>
+      </div>
+    </header>
+    <main>
+      <aside id="library">
+        <h2 data-icon="grid">Scenes <span class="number" id="count"></span></h2>
+        <div class="search" data-icon="search">
+          <input
+            id="search"
+            autocomplete="off"
+            type="search"
+            placeholder="Find a scene"
+            aria-label="Find a scene"
+          />
+        </div>
+        <div class="choices" id="source">
+          <button data-library="featured" class="selected">Demos</button
+          ><button data-library="physics">Physics</button>
+        </div>
+        <div id="list"></div>
+      </aside>
+      <section id="center">
+        <div class="title">
+          <div>
+            <h1 id="name">Warehouse transfer</h1>
+            <p id="summary"></p>
+          </div>
+          <button id="expand" data-icon="expand" title="Focus view (F)" aria-label="Focus view"></button>
+        </div>
+        <nav id="channels" aria-label="Display channel">
+          <button data-channel="rgb" data-icon="image" class="selected">RGB</button>
+          <button data-channel="depth" data-icon="layers">Depth</button>
+          <button data-channel="instance" data-icon="cube">Instances</button>
+          <button data-channel="normal" data-icon="normal">Normals</button>
+          <button data-channel="flow" data-icon="flow">Flow</button>
+          <button
+            id="grid"
+            title="Toggle synchronized cameras"
+            aria-label="Toggle synchronized cameras"
+            data-icon="grid"
+            aria-pressed="false"
+          >
+            4 views
+          </button>
+        </nav>
+        <div id="stage">
+          <img id="view" alt="Rendered scene" draggable="false" hidden />
+          <div id="tiles" hidden></div>
+          <div id="comparison" hidden>
+            <img id="photoView" alt="Cycles view" /><b>Cycles</b><b>Live</b>
+            <div id="divider"></div>
+            <input
+              id="split"
+              type="range"
+              min="0"
+              max="100"
+              value="50"
+              aria-label="Compare path tracing with real-time rendering"
+            />
+          </div>
+          <span id="loading">Preparing view…</span>
+          <div id="pixel" hidden></div>
+        </div>
+        <div class="timeline">
+          <div class="times">
+            <span id="time">0.00 s</span><span id="position"></span><span id="duration"></span>
+          </div>
+          <input type="range" id="scrub" min="0" max="50" value="0" step="1" aria-label="Frame" />
+          <div class="row playback">
+            <select id="speed" aria-label="Playback speed">
+              <option value=".25">0.25×</option>
+              <option value=".5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="2">2×</option>
+            </select>
+            <div class="transport">
+              <button
+                id="prev"
+                title="Previous frame (←)"
+                aria-label="Previous frame"
+                data-icon="prev"
+              ></button>
+              <button
+                id="play"
+                title="Play / pause (Space)"
+                aria-label="Play"
+                class="accent"
+                data-icon="play"
+              ></button>
+              <button id="next" title="Next frame (→)" aria-label="Next frame" data-icon="next"></button>
+            </div>
+            <button
+              id="loop"
+              title="Loop playback"
+              aria-label="Loop playback"
+              aria-pressed="true"
+              data-icon="loop"
+            ></button>
+          </div>
+        </div>
+        <div id="flowHint" hidden></div>
+        <div id="hint">Drag to orbit <b>·</b> Scroll to zoom <b>·</b> Click to inspect</div>
+      </section>
+      <aside id="controls">
+        <h2 data-icon="tune">
+          <span id="panelName">Episode</span
+          ><button id="reset" title="Reset settings (R)" data-icon="reset">Reset</button>
+        </h2>
+        <section class="tool" data-for="gallery data">
+          <div class="row"><strong id="taskType"></strong><span id="outcome"></span></div>
+          <p id="goal"></p>
+          <div id="evidence"></div>
+          <button id="switchTrial" class="outline"></button>
+          <div id="commands">
+            <h3>Next action <span id="at"></span></h3>
+            <div id="values"></div>
+          </div>
+          <button data-go="data" id="openGenerator" data-icon="layers" class="accent">
+            Generate dataset
+          </button>
+        </section>
+        <section class="tool" data-for="data" hidden>
+          <h3>Training export</h3>
+          <label id="pairOption" hidden
+            ><input id="paired" type="checkbox" /> Include both grip trials</label
+          >
+          <label
+            >Camera set<select id="bank">
+              <option value="1">All four</option>
+              <option value="0">Selected only</option>
+            </select></label
+          >
+          <label
+            >Per view<select id="resolution">
+              <option value="tiny">128 × 96</option>
+              <option value="compact">256 × 160</option>
+              <option value="full">480 × 300</option>
+            </select></label
+          >
+          <label>Variations<input id="countVariants" type="number" value="1" min="1" max="256" /></label>
+          <label
+            >First seed<input
+              id="startSeed"
+              type="number"
+              min="0"
+              max="2147483647"
+              placeholder="Original"
+          /></label>
+          <p id="estimate"></p>
+          <button id="generate" data-icon="layers" class="accent">Generate ZIP</button>
+          <progress id="progress" hidden></progress>
+          <p id="job" role="status"></p>
+          <button id="cancel" class="outline" hidden>Cancel export</button>
+          <a id="downloadDataset" download hidden>Download ZIP</a>
+          <button id="explore" class="outline" data-icon="grid">Browse saved episodes</button>
+          <p>
+            Each ZIP includes RGB-D, instructions, controls and calibration. Evaluation files hold labels
+            and outcomes.
+          </p>
+        </section>
+        <section class="tool" data-for="performance" hidden>
+          <h3>GPU capture</h3>
+          <p id="device"></p>
+          <label
+            >Timed frames<select id="steps">
+              <option>12</option>
+              <option>30</option>
+              <option>60</option>
+            </select></label
+          >
+          <button class="accent" id="bench" data-icon="chart">Run benchmark</button>
+          <p id="scope">
+            Includes motion, rendering, sensor effects and readback after two warm-ups. Excludes
+            encoding, network and flow.
+          </p>
+          <div id="metrics" hidden>
+            <div id="rate"></div>
+            <svg
+              id="trace"
+              viewBox="0 0 240 76"
+              role="img"
+              aria-label="Capture time per frame in milliseconds"
+            ></svg>
+            <div id="measurements" class="stats"></div>
+            <h3>GPU snapshot</h3>
+            <p id="gpuSample"></p>
+            <button id="saveMetrics" class="outline">Save measurement</button>
+          </div>
+        </section>
+        <section class="tool" data-for="lab" hidden>
+          <h3>Surface finish</h3>
+          <p id="picked">Click a visible part in the image to change its material.</p>
+          <label
+            >Material<select id="finish" disabled>
+              <option value="original">Original</option>
+              <option value="copper">Copper</option>
+              <option value="teal">Enamel</option>
+              <option value="ceramic">Ceramic</option>
+              <option value="rubber">Rubber</option>
+              <option value="oak">Oak</option>
+            </select></label
+          >
+          <h3>Visual variation</h3>
+          <label
+            >Seed<input id="variant" type="number" min="0" max="2147483647" placeholder="Original"
+          /></label>
+          <button class="outline" id="variations" data-icon="grid">Compare six seeds</button>
+          <h3>Live vs. Cycles</h3>
+          <label
+            >Samples<select id="quality">
+              <option value="4">4 · Draft</option>
+              <option value="16">16 · Studio</option>
+              <option value="64">64 · High</option>
+            </select></label
+          >
+          <label><input id="refract" type="checkbox" disabled /> Glass on selected part</label>
+          <button id="compare" data-icon="image" class="accent">Render comparison</button>
+          <p id="photoHelp">Drag the divider to compare both renders.</p>
+        </section>
+        <details open id="cameraGroup">
+          <summary>Camera</summary>
+          <label>View<select id="shot"></select></label>
+          <p id="mount"></p>
+          <div class="choices">
+            <button data-view="home" class="selected">Default</button
+            ><button data-view="front">Front</button><button data-view="top">Top</button>
+          </div>
+          <div id="camera"></div>
+          <button id="intrinsics" class="outline">Save rig calibration</button>
+        </details>
+        <details id="lighting">
+          <summary>Lighting</summary>
+          <div class="choices">
+            <button data-light="home" class="selected">Studio</button
+            ><button data-light="warm">Warm</button><button data-light="cool">Cool</button>
+          </div>
+          <div id="light"></div>
+        </details>
+        <details open>
+          <summary>Output</summary>
+          <label
+            >Resolution<select id="size">
+              <option value="small">640 × 400</option>
+              <option selected value="standard">960 × 600</option>
+              <option value="large">1600 × 1000</option>
+            </select></label
+          >
+          <label
+            >Sensor<select
+              id="sensor"
+              title="Add calibrated noise, optical blur and motion exposure to RGB-D"
+            >
+              <option value="ideal">Ideal</option>
+              <option value="freiburg1-room">Freiburg RGB-D</option>
+              <option value="wide">Lens distortion</option>
+            </select></label
+          >
+          <div class="stats">
+            <span>Parts</span><output id="parts"></output><span>Triangles</span
+            ><output id="triangles"></output><span>Frame rate</span><output id="fps"></output>
+          </div>
+        </details>
+      </aside>
+    </main>
+    <div id="notice" hidden role="status"></div>
+    <dialog id="seeds" class="wide">
+      <button class="dismiss" aria-label="Close" data-icon="close"></button>
+      <h1>Choose a visual variation</h1>
+      <p>One recorded pose under six material and lighting settings. Select a view to keep its seed.</p>
+      <div id="seedGrid"></div>
+    </dialog>
+    <dialog id="browser" class="wide">
+      <button class="dismiss" aria-label="Close" data-icon="close"></button>
+      <h1>Episode library</h1>
+      <div class="row filters">
+        <select id="archive" aria-label="Archive"></select
+        ><select id="taskFilter" aria-label="Filter by task"></select>
+        <select id="resultFilter" aria-label="Filter by outcome">
+          <option value="">All outcomes</option>
+          <option value="true">Success</option>
+          <option value="false">Failure</option>
+        </select>
+        <a id="zip" download>Download ZIP</a>
+      </div>
+      <p id="totals"></p>
+      <div id="libraryGrid">
+        <div id="episodes"></div>
+        <div id="sample">
+          <strong id="instruction"></strong>
+          <div class="row">
+            <span id="viewLabels"></span
+            ><select id="stream" aria-label="Recorded channel">
+              <option value="rgb">RGB</option>
+              <option value="depth">Depth</option>
+              <option value="instance">Instances</option>
+              <option value="semantic">Semantic</option>
+              <option value="normal">Normals</option>
+              <option value="flow">Flow</option>
+            </select>
+          </div>
+          <img alt="Synchronized recorded views" id="recorded" hidden />
+          <input id="frame" type="range" min="0" max="1" value="0" aria-label="Recorded observation" />
+          <div class="row">
+            <button id="replay" data-icon="play">Play</button><span id="stamp"></span
+            ><button id="pair">Other trial</button>
+          </div>
+          <p id="actionLabel"></p>
+          <div id="actionRows"></div>
+          <details>
+            <summary>Evaluation labels</summary>
+            <div id="evalRows"></div>
+          </details>
+        </div>
+      </div>
+      <p id="browseError" role="status"></p>
+    </dialog>
+    <dialog id="shortcuts">
+      <button id="close" aria-label="Close" data-icon="close"></button>
+      <h1>Studio controls</h1>
+      <p>
+        Drag the render to orbit. Scroll to zoom. Select a pixel for its color, depth and instance ID.
+      </p>
+      <dl>
+        <dt>Play or pause</dt>
+        <dd>Space</dd>
+        <dt>Step frame</dt>
+        <dd>← &nbsp; →</dd>
+        <dt>Switch channel</dt>
+        <dd>1 – 5</dd>
+        <dt>Reset settings</dt>
+        <dd>R</dd>
+        <dt>Focus view</dt>
+        <dd>F</dd>
+      </dl>
+      <p>
+        Output → Sensor adds noise and motion blur from an RGB-D recording. Choose Ideal for faster
+        playback.
+      </p>
+      <p>
+        Export a still, a clip or a NumPy archive with the four sensor channels and camera calibration.
+        With Blender installed, pick a part and choose Export → Path-traced RGB to try glass.
+      </p>
+    </dialog>
+  </body>
+</html>

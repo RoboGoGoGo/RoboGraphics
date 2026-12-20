@@ -113,6 +113,8 @@ def _episode(
     rig=None,
     tracking=None,
     photo=None,
+    progress=None,
+    studio_settings=None,
 ):
     """Write one viewer.record trajectory. Cameras are named; optional mounts are local to poses."""
     if bonds is not None and rig is not None:
@@ -132,7 +134,7 @@ def _episode(
         raise ValueError("Unknown mounted camera")
     folder = f"episodes/{index:06d}"
     views = tuple(cameras.values())
-    recorded = rig is None
+    recorded = rig is None or getattr(rig, "recording", None) is run
     if rig is None:
         rig = collision_rig(run, views[0])
         tracking = {
@@ -240,6 +242,8 @@ def _episode(
     bank = mounted if mounts else (views if photo is not None else renderer.prepare_cameras(views))
     previous = None
     for i in range(n + 1):
+        if progress is not None:
+            progress(i, len(frames))
         batch = shutter.render(renderer, scene, bank, i / motion.hz, place, photo=photo)
         if mounts and shutter.readout_s:
             record = []
@@ -330,7 +334,9 @@ def _episode(
             "shutter": asdict(shutter),
             "flow": flow_enabled,
             "light": asdict(scene.light),
-            "randomized": domain is not None,
+            "randomized": domain is not None
+            or (studio_settings is not None and int(studio_settings.get("variant", -1)) >= 0),
+            "studio": studio_settings,
         },
     )
     return metadata

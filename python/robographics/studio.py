@@ -3,10 +3,10 @@
 import argparse
 import json
 import os
+import shutil
 import sys
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
@@ -19,12 +19,14 @@ from zipfile import ZipFile
 
 import numpy as np
 
-from .core import Camera, Frame, Light, Renderer
+from .core import Camera, Light, Renderer
 from .gallery import FEATURES, bindings, featured, recording
 from .motion import Motion, Rig, collision_rig
-from .photography import GLASS, executable, photograph
+from .photography import GLASS, executable
 from .sensors import sensor_profile
-from .viewer import orbit
+from .studio_capture import Capture, appearance, benchmark, cameras, flow_color
+from .studio_capture import number as _number
+from .studio_datasets import Library, read
 
 SCENES = {
     **FEATURES,
@@ -35,8 +37,14 @@ SCENES = {
     "gripper": ("Parallel gripper", "Watch the jaws close around the free ball."),
     "door": ("Cabinet door", "Follow the probe as it pushes the hinged door open."),
 }
-SIZES = {"small": (640, 400), "standard": (960, 600), "large": (1600, 1000), "thumb": (240, 150)}
-CHANNELS = ("rgb", "depth", "instance", "normal")
+SIZES = {
+    "small": (640, 400),
+    "standard": (960, 600),
+    "large": (1600, 1000),
+    "thumb": (320, 200),
+    "tile": (480, 300),
+}
+CHANNELS = ("rgb", "depth", "instance", "normal", "flow")
 
 
 def _archive():
@@ -97,13 +105,6 @@ def display(frame, channel, camera):
     return rgb.astype(np.uint8)
 
 
-def _number(params, name, default, lo, hi, integer=False):
-    v = (int if integer else float)(params.get(name, default))
-    if not lo <= v <= hi:
-        raise ValueError(f"Out of range: {name}")
-    return v
-
-
 def _image(rgb, ext):
     from PIL import Image
 
@@ -122,7 +123,8 @@ class Studio:
         self.models = {}
         self.entries = {}
         self.load = lru_cache(maxsize=4)(self._load)
-        self.renderer = lru_cache(maxsize=4)(self._renderer)
+        self.renderer = lru_cache(maxsize=5)(self._renderer)
+        self.appearance = lru_cache(maxsize=6)(appearance)
         for i, file in enumerate(models):
             key = f"model-{i}"
             self.models[key] = file
@@ -169,57 +171,57 @@ class Studio:
     def _renderer(self, size):
         return Renderer(*SIZES[size], shadow_size=1024)
 
-    def render(self, p, photo=None):
-        key = p.get("scene", "workbench")
-        rig, motion, light = self.load(key)
-        size = p.get("size", "standard")
-        if size not in SIZES or p.get("channel", "rgb") not in CHANNELS:
+    def plan(self, p, multi=False):
+        if p.get("size", "standard") not in SIZES or p.get("channel", "rgb") not in CHANNELS:
             raise ValueError("Unknown size or channel")
-        renderer = self.renderer(size)
-        i = _number(p, "frame", 0, 0, len(motion.frames) - 1, True)
-        yaw = np.deg2rad(_number(p, "yaw", 0, -360, 360))
-        pitch = np.deg2rad(_number(p, "pitch", 0, -85, 85))
-        cam = orbit(rig.camera, yaw, pitch, _number(p, "zoom", 1, 0.3, 4))
-        cam = replace(
-            cam,
-            exposure=2.0 ** _number(p, "exposure", 0, -3, 3),
-            fovy=_number(p, "fov", cam.fovy, 12, 95),
+        return Capture(self, p, multi=multi)
+
+    def render(self, p, photo=None):
+        plan = self.plan(p)
+        frames, views, _, _ = plan.capture(self.renderer(p.get("size", "standard")), photo=photo)
+        return frames[0], views[0]
+
+    def output(self, p, *, npz=False):
+        channel = p.get("channel", "rgb")
+        multi = p.get("grid") == "1"
+        plan = self.plan(p, multi)
+        frames, cams, cal, flows = plan.capture(
+            self.renderer(p.get("size", "standard")), flow=npz or channel == "flow"
         )
-        a = np.deg2rad(_number(p, "angle", 0, -180, 180))
-        x, y, z = light.direction
-        warm = _number(p, "warm", 0, -1, 1)
-        rig.scene.light = replace(
-            light,
-            direction=(x * np.cos(a) - y * np.sin(a), x * np.sin(a) + y * np.cos(a), z),
-            rotation=a,
-            intensity=_number(p, "power", light.intensity, 0, 8),
-            color=(1.0 + 0.35 * warm, 0.93, 0.84 - 0.42 * warm),
-            softness=_number(p, "soft", light.softness, 0, 5),
-        )
-        if p.get("sensor", "ideal") == "freiburg1-room":
-            effects, shutter = self.measured
-            batch = shutter.render(
-                renderer,
-                rig.scene,
-                [cam],
-                i / motion.hz,
-                lambda t: motion.sample(rig, t),
-                photo=photo,
+        if npz:
+
+            def collect(items):
+                return np.stack(items) if multi else items[0]
+
+            entries = {
+                "rgb": collect([f.rgb for f in frames]),
+                "depth_m": collect([f.depth for f in frames]),
+                "instance": collect([f.instance for f in frames]),
+                "normal": collect([f.normal for f in frames]),
+                "K": collect([c["K"] for c in cal]),
+                "camera_to_world_cv": collect([c["camera_to_world_cv"] for c in cal]),
+                "time_s": plan.index / plan.motion.hz,
+                "settings": json.dumps(p),
+                "views": list(plan.views),
+                "labels": json.dumps(plan.rig.labels),
+            }
+            if flows:
+                for j, k in enumerate(("flow_px", "valid", "particle_estimate")):
+                    entries[k] = collect([f[j] for f in flows])
+            buf = BytesIO()
+            np.savez_compressed(buf, **entries)
+            return buf.getvalue(), "application/octet-stream", "frame.npz"
+        if channel == "flow":
+            if plan.effects.inverse_k1:
+                raise ValueError("Optical flow requires rectified images")
+            rgb = (
+                [flow_color(f) for f in flows] if flows else [np.zeros_like(f.rgb) for f in frames]
             )
-            frame = effects.apply(
-                Frame(*(a[0] for a in batch)), cam.calibration(*SIZES[size]), seed=i
-            )
-        elif p.get("sensor", "ideal") == "ideal":
-            motion.apply(rig, i)
-            frame = renderer.render(rig.scene, cam)
-            if photo is not None:
-                rgb = photograph(
-                    rig.scene, cam, width=renderer.width, height=renderer.height, **photo
-                )
-                frame = frame._replace(rgb=rgb[0])
         else:
-            raise ValueError("Unknown sensor preset")
-        return frame, cam
+            rgb = [display(f, channel, c) for f, c in zip(frames, cams, strict=True)]
+        if multi:
+            return np.vstack((np.hstack(rgb[:2]), np.hstack(rgb[2:])))
+        return rgb[0]
 
     def request(self, path, p):
         key = p.get("scene", "workbench")
@@ -231,6 +233,8 @@ class Studio:
             }
         rig, motion, _ = self.load(key)
         if path == "/scene":
+            run = rig.recording
+            views, mounts = cameras(key, rig, motion)
             x, y, z = np.subtract(rig.camera.eye, rig.camera.target)
             return {
                 "azimuth": np.degrees(np.arctan2(y, x)),
@@ -239,15 +243,29 @@ class Studio:
                 "instruction": self.titles[key][1],
                 "hz": motion.hz,
                 "frames": len(motion.frames),
+                "views": {k: {"fov": v.fovy, "mount": mounts.get(k)} for k, v in views.items()},
+                "task": run.get("task") if run else None,
+                "goal": run.get("instruction") if run else None,
+                "actions": run.get("actions", []) if run else [],
+                "units": run.get("units", []) if run else [],
+                "commands": [f.get("action") for f in run["frames"][1:]] if run else [],
+                "outcome": run["frames"][-1].get("success") if run else None,
+                "source": run.get("source") if run else None,
+                "dynamic": bool(motion.vertices and any(motion.vertices)),
+                "exportable": bool(
+                    run
+                    and run.get("actions")
+                    and len(run["frames"]) > 1
+                    and all(f.get("action") is not None for f in run["frames"][1:])
+                ),
                 "fov": rig.camera.fovy,
                 "parts": rig.scene.part_count,
                 "triangles": rig.scene.triangle_count,
             }
-        channel = p.get("channel", "rgb")
         if path == "/clip":
             return self.clip(p, motion)
         if path == "/thumb":
-            p = {"scene": key, "size": "thumb", "frame": len(motion.frames) // 3}
+            p = {"scene": key, "size": "thumb", "frame": len(motion.frames) // 2}
         if path == "/photo":
             ident = _number(p, "glass", 0, 0, 2**24 - 1, True)
             frame, _ = self.render(
@@ -260,9 +278,9 @@ class Studio:
                 },
             )
             return _image(frame.rgb, "PNG"), "image/png", "photo.png"
-        frame, cam = self.render(p)
-        h, w = frame.depth.shape
         if path == "/inspect":
+            frame, _cam = self.render(p)
+            h, w = frame.depth.shape
             x = _number(p, "x", -1, 0, w - 1, True)
             y = _number(p, "y", -1, 0, h - 1, True)
             ident = int(frame.instance[y, x])
@@ -273,22 +291,20 @@ class Studio:
                 "normal": frame.normal[y, x].tolist(),
                 "rgb": frame.rgb[y, x].tolist(),
             }
-        if path == "/npz":
-            buf = BytesIO()
-            cal = cam.calibration(w, h)
-            np.savez_compressed(
-                buf,
-                rgb=frame.rgb,
-                depth_m=frame.depth,
-                instance=frame.instance,
-                normal=frame.normal,
-                K=cal["K"],
-                camera_to_world_cv=cal["camera_to_world_cv"],
-                time_s=int(p.get("frame", 0)) / motion.hz,
-                settings=json.dumps(p),
+        if path == "/calibration":
+            plan = self.plan(p, True)
+            return {
+                name: cam.calibration(*SIZES[p.get("size", "standard")])
+                for name, cam in zip(plan.views, plan.poses(motion.frames[plan.index]), strict=True)
+            }
+        if path == "/benchmark":
+            plan = self.plan(p, p.get("grid") == "1")
+            return benchmark(
+                plan, self.renderer(p.get("size", "standard")), _number(p, "steps", 12, 3, 80, True)
             )
-            return buf.getvalue(), "application/octet-stream", "frame.npz"
-        rgb = display(frame, channel, cam)
+        if path == "/npz":
+            return self.output(p, npz=True)
+        rgb = self.output(p)
         if path == "/png":
             return _image(rgb, "PNG"), "image/png", "view.png"
         if path in ("/preview", "/thumb"):
@@ -304,7 +320,9 @@ class Studio:
                 raise ValueError("Unknown size")
             writer = imageio_ffmpeg.write_frames(
                 str(out),
-                SIZES[p.get("size", "standard")],
+                tuple(
+                    d * (2 if p.get("grid") == "1" else 1) for d in SIZES[p.get("size", "standard")]
+                ),
                 fps=motion.hz,
                 codec="libx264",
                 quality=8,
@@ -314,20 +332,23 @@ class Studio:
             writer.send(None)
             try:
                 for i in range(len(motion.frames)):
-                    frame, cam = self.render(dict(p, frame=i))
-                    writer.send(display(frame, p.get("channel", "rgb"), cam).tobytes())
+                    writer.send(self.output(dict(p, frame=i)).tobytes())
             finally:
                 writer.close()
             return out.read_bytes(), "video/mp4", "scene.mp4"
 
 
-def server(studio, port):
+def server(studio, port, archives=()):
+    library = Library(studio, archives)
     instance = os.environ.pop("ROBOGRAPHICS_STUDIO_INSTANCE", "foreground")
     worker = ThreadPoolExecutor(1)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
+
+        def do_POST(self):
+            self.do_GET()
 
         def do_GET(self):
             location = urlsplit(self.path)
@@ -337,13 +358,35 @@ def server(studio, port):
             if (
                 self.headers.get("Host") not in hosts
                 or self.headers.get("Sec-Fetch-Site") == "cross-site"
+                or (self.command == "POST" and self.headers.get("X-Studio") != "1")
+                or ((path in ("/generate", "/cancel")) != (self.command == "POST"))
             ):
                 self.send_error(403)
                 return
             status = 200
             filename = ""
+            download = None
             try:
-                if path in ("/", "/studio.css", "/studio.js"):
+                params = dict(parse_qsl(location.query, max_num_fields=40))
+                if path in ("/generate", "/cancel", "/job", "/episodes", "/sample", "/archive"):
+                    if path == "/cancel":
+                        library.cancel.set()
+                    if path == "/generate":
+                        result = library.submit(params)
+                    elif path in ("/cancel", "/job"):
+                        result = library.info()
+                    elif path == "/archive":
+                        download = library.path(params)
+                        result = None
+                    else:
+                        result = read(library.path(params), params, metadata=path == "/episodes")
+                    if download:
+                        data, mime, filename = b"", "application/zip", "episodes.zip"
+                    elif isinstance(result, dict):
+                        data, mime = json.dumps(result).encode(), "application/json"
+                    else:
+                        data, mime = _image(result, "PNG"), "image/png"
+                elif path in ("/", "/studio.css", "/studio.js"):
                     name = path[1:] or "index.html"
                     data = files("robographics").joinpath("studio_data", name).read_bytes()
                     mime = {
@@ -352,6 +395,8 @@ def server(studio, port):
                         "studio.js": "text/javascript",
                     }[name]
                 elif path in (
+                    "/calibration",
+                    "/benchmark",
                     "/catalog",
                     "/scene",
                     "/thumb",
@@ -362,7 +407,6 @@ def server(studio, port):
                     "/npz",
                     "/clip",
                 ):
-                    params = dict(parse_qsl(location.query, max_num_fields=32))
                     result = worker.submit(studio.request, path, params).result()
                     if isinstance(result, dict):
                         data = json.dumps(result).encode()
@@ -378,7 +422,9 @@ def server(studio, port):
             self.send_response(status)
             self.send_header("X-RoboGraphics-Studio", f"{os.getpid()}.{instance}")
             self.send_header("Content-Type", mime)
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header(
+                "Content-Length", str(download.stat().st_size if download else len(data))
+            )
             self.send_header("X-Render-Ms", str(round(1000 * (perf_counter() - now))))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
@@ -392,7 +438,11 @@ def server(studio, port):
                 self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.end_headers()
             try:
-                self.wfile.write(data)
+                if download:
+                    with download.open("rb") as stream:
+                        shutil.copyfileobj(stream, self.wfile)
+                else:
+                    self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
@@ -400,6 +450,7 @@ def server(studio, port):
         def server_close(self):
             super().server_close()
             worker.shutdown(wait=True, cancel_futures=True)
+            library.close()
 
     return Local(("127.0.0.1", port), Handler)
 
@@ -408,6 +459,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--port", default=8768, type=int)
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument(
+        "--dataset",
+        action="append",
+        type=Path,
+        default=[],
+        help="Trusted local RoboGraphics episode ZIP",
+    )
     parser.add_argument("--replays", type=Path, help="RoboPhysics docs/replays.zip")
     parser.add_argument(
         "--model", type=Path, action="append", default=[], help="Local GLB, glTF, OBJ or STL"
@@ -431,6 +489,14 @@ def main(argv=None):
                 parser.error("Choose a port from 1 to 65535")
             manage(args, [v for v in argv if v != "--background"])
             return
+        archives = args.dataset or [
+            p
+            for p in (Path("runs/freiburg-views.zip"), Path("runs/robot-views.zip"))
+            if p.is_file()
+        ]
+        archives = list(
+            dict.fromkeys([*archives, *sorted(Path("runs/studio").glob("episodes-*.zip"))])
+        )
         with server(
             Studio(
                 args.replays or _archive(),
@@ -439,6 +505,7 @@ def main(argv=None):
                 device=args.photo_device,
             ),
             args.port,
+            archives,
         ) as http:
             url = f"http://127.0.0.1:{http.server_port}/"
             print(f"RoboGraphics Studio  {url}   Ctrl+C to stop", flush=True)
