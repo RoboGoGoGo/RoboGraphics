@@ -93,6 +93,28 @@ class Rig:
                 np.matmul(T, local, out=part)
 
 
+def _interpolate(a, b, u):
+    """Shortest relative rotation, including a stable axis at a half turn."""
+    result = a.copy()
+    result[:3, 3] += u * (b[:3, 3] - a[:3, 3])
+    relative = b[:3, :3] @ a[:3, :3].T
+    angle = np.arccos(np.clip((np.trace(relative) - 1) * 0.5, -1, 1))
+    if angle > 1.0e-9:
+        skew = relative - relative.T
+        axis = skew[[2, 0, 1], [1, 2, 0]]
+        if np.pi - angle < 1.0e-5:
+            _, vectors = np.linalg.eigh(relative + relative.T)
+            v = vectors[:, -1]
+            axis = v if v @ axis >= 0 else -v
+        length = np.linalg.norm(axis)
+        if length > 0:
+            x, y, z = axis / length
+            k = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+            s = u * angle
+            result[:3, :3] = (np.eye(3) + np.sin(s) * k + (1 - np.cos(s)) * (k @ k)) @ a[:3, :3]
+    return result
+
+
 @dataclass
 class Motion:
     hz: int
@@ -101,6 +123,31 @@ class Motion:
 
     def apply(self, rig, index):
         rig.update(self.frames[index], None if self.vertices is None else self.vertices[index])
+
+    def sample(self, rig, seconds):
+        """Interpolate between two recorded states, including moving triangle vertices."""
+        if not np.isfinite(seconds) or seconds < 0 or seconds > (len(self.frames) - 1) / self.hz:
+            raise ValueError("Time outside recorded motion")
+        t = seconds * self.hz
+        if abs(t - round(t)) < 1e-10:
+            return self.apply(rig, round(t))
+        i = int(t)
+        u = t - i
+        poses = {
+            key: _interpolate(a, self.frames[i + 1][key], u) for key, a in self.frames[i].items()
+        }
+        xyz = {}
+        if self.vertices is not None:
+            for key, a in self.vertices[i].items():
+                a, b = (
+                    np.asarray(a, dtype=float),
+                    np.asarray(self.vertices[i + 1][key], dtype=float),
+                )
+                # Emitted particles first appear at the recorded birth frame.
+                n = min(a.size, b.size)
+                xyz[key] = a.copy()
+                xyz[key][:n] += u * (b[:n] - a[:n])
+        rig.update(poses, xyz)
 
     @classmethod
     def from_record(cls, run):

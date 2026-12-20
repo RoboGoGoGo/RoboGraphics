@@ -44,15 +44,26 @@ class SensorEffects:
     rgb_sigma: float = 0.0
     depth_sigma_m: float = 0.0
     dropout: float = 0.0
+    depth_sigma_per_m2: float = 0.0
+    depth_step_m: float = 0.0
+    edge_dropout: float = 0.0
+    vignette: float = 0.0
+    shot_noise: float = 0.0
 
     def __post_init__(self):
         if (
-            any(
-                type(v) not in (float, int) or not np.isfinite(v)
-                for v in (self.inverse_k1, self.rgb_sigma, self.depth_sigma_m, self.dropout)
-            )
+            any(type(v) not in (float, int) or not np.isfinite(v) for v in vars(self).values())
             or not 0 <= self.dropout <= 1
-            or min(self.rgb_sigma, self.depth_sigma_m) < 0
+            or not 0 <= self.edge_dropout <= 1
+            or min(
+                self.rgb_sigma,
+                self.depth_sigma_m,
+                self.depth_sigma_per_m2,
+                self.depth_step_m,
+                self.vignette,
+                self.shot_noise,
+            )
+            < 0
         ):
             raise ValueError("Invalid sensor effects")
 
@@ -63,10 +74,12 @@ class SensorEffects:
         if any(a.shape[:2] != (h, w) for a in frame):
             raise ValueError("Frame dimensions differ from calibration")
         rgb, depth, ids, normal = frame
-        if self.inverse_k1:
+        if self.inverse_k1 or self.vignette:
             fx, fy, cx, cy = cam.intrinsics
             y, x = np.ogrid[:h, :w]
-            radial = self.inverse_k1 * (((x - cx) / fx) ** 2 + ((y - cy) / fy) ** 2)
+            r2 = ((x - cx) / fx) ** 2 + ((y - cy) / fy) ** 2
+        if self.inverse_k1:
+            radial = self.inverse_k1 * r2
             if np.min(1 + 3 * radial) <= 0:
                 raise ValueError("Non-monotone radial mapping")
             u = np.rint(cx + (x - cx) * (1 + radial)).astype(int)
@@ -77,19 +90,39 @@ class SensorEffects:
                 a[bad] = 0
             rgb, depth, ids, normal = arrays
         rng = np.random.default_rng(seed)
-        if self.rgb_sigma:
-            rgb = (
-                np.rint(rgb + rng.normal(0, self.rgb_sigma, rgb.shape))
-                .clip(0, 255)
-                .astype(np.uint8)
-            )
-        if self.depth_sigma_m or self.dropout:
-            measured = depth + rng.normal(0, self.depth_sigma_m, depth.shape)
+        if self.rgb_sigma or self.shot_noise or self.vignette:
+            signal = rgb.astype(float)
+            if self.vignette:
+                signal /= (1 + self.vignette * r2[:, :, None]) ** 2
+            sigma = np.sqrt(self.rgb_sigma**2 + self.shot_noise**2 * signal)
+            rgb = np.rint(signal + rng.normal(0, sigma)).clip(0, 255).astype(np.uint8)
+        if (
+            self.depth_sigma_m
+            or self.dropout
+            or self.depth_step_m
+            or self.edge_dropout
+            or self.depth_sigma_per_m2
+        ):
+            sigma = self.depth_sigma_m + self.depth_sigma_per_m2 * depth.astype(float) ** 2
+            measured = depth + rng.normal(0, sigma)
+            if self.depth_step_m:
+                measured = np.rint(measured / self.depth_step_m) * self.depth_step_m
+            keep = 1 - self.dropout
+            if self.edge_dropout:
+                edge = np.zeros(depth.shape, dtype=bool)
+                for axis in (0, 1):
+                    d = np.abs(np.diff(depth, axis=axis)) > 0.02
+                    a = [slice(None), slice(None)]
+                    a[axis] = slice(1, None)
+                    edge[tuple(a)] |= d
+                    a[axis] = slice(None, -1)
+                    edge[tuple(a)] |= d
+                keep *= 1 - self.edge_dropout * edge
             valid = (
                 (depth > 0)
                 & (measured >= cam.near)
                 & (measured <= cam.far)
-                & (rng.random(depth.shape) >= self.dropout)
+                & (rng.random(depth.shape) >= 1 - keep)
             )
             depth = np.where(valid, measured, 0).astype(depth.dtype)
         return Frame(rgb, depth, ids, normal)

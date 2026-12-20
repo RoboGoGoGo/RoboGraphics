@@ -177,6 +177,40 @@ All channels are zero on background pixels. Rows start at the top. `fovy` is the
 
 Use `Camera(eye, target, intrinsics=(fx, fy, cx, cy))` for a rectified camera with known pixel intrinsics. Focal lengths can differ. The principal point uses the top-left pixel center as (0, 0). Pass intrinsics for the output resolution. For a parallel projection, use `Camera(eye, target, ortho_height=0.4)` to show 40 cm vertically at every depth. Both preserve metric axial depth. Cameras in one batch can use different projections.
 
+### Camera timing and measurement errors
+
+```python
+import robographics as rg
+from robographics.demo import demo
+from robographics.exposure import Shutter
+from robographics.sensors import SensorEffects
+
+rig, motion = demo("gripper")
+renderer = rg.Renderer(320, 240)
+shutter = Shutter(exposure_s=0.006, samples=3, readout_s=0.01, bands=4)
+frames = shutter.render(renderer, rig.scene, [rig.camera], 1 / motion.hz,
+                        lambda t: motion.sample(rig, t))
+effects = SensorEffects(shot_noise=0.25, vignette=0.3, depth_sigma_per_m2=0.003,
+                        depth_step_m=0.001, edge_dropout=0.15)
+cal = rig.camera.calibration(renderer.width, renderer.height)
+observed = effects.apply(rg.Frame(*(v[0] for v in frames)), cal, seed=42)
+```
+
+Use a `rig, motion` pair from the [RoboPhysics example](#use-robophysics).
+The timestamp marks the last row's exposure end. Earlier bands read earlier
+states. The shutter renders actual intermediate geometry, interpolating
+rigid poses and recorded vertices, and averages gamma-decoded RGB samples.
+Depth, masks and normals use each band's exposure endpoint. Samples before
+reset clamp to reset. For moving cameras pass a function returning the
+cameras at time `t` in seconds. Each exposure costs `samples × bands` renders.
+
+`SensorEffects` also supports radial distortion (`inverse_k1`), RGB read noise
+(`rgb_sigma` in byte units), constant depth noise (`depth_sigma_m`) and
+independent `dropout`. The depth standard deviation increases by
+`depth_sigma_per_m2 × depth²`. Edge dropout acts at depth jumps over 2 cm.
+Missing measurements use zero. These synthetic perturbations need calibration
+against the intended camera before drawing conclusions about real sensors.
+
 ## Batched cameras
 
 [![Four synchronized views of a gripper closing on a ball at an assembly bench](docs/workbench.webp)](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/workbench.mp4)
