@@ -15,6 +15,14 @@ from .shapes import box, cylinder, sphere
 
 FEATURES = {
     "warehouse": ("Warehouse transfer", "Move the left relay to the right target."),
+    "team_push": (
+        "Shared crate push",
+        "Two walking dogs push the same 3 kg crate. Compare the turn with one gait disabled.",
+    ),
+    "solo_push": (
+        "One dog pushing",
+        "The second dog holds its stance. Inspect the resulting crate yaw.",
+    ),
     "team_lift": (
         "Cooperative lift",
         "Two independently driven pads share a free crate. Inspect both contact wrenches.",
@@ -38,7 +46,7 @@ PACK = ARCHIVE.with_name("pack.zip")
 
 
 def recording(key):
-    if key in ("team_lift", "stairs"):
+    if key in ("team_lift", "stairs", "team_push", "solo_push"):
         with ZipFile(ARCHIVE.with_name("interactions.zip")) as z:
             return json.loads(z.read(key + ".json"))
     if key == "pack":
@@ -358,6 +366,50 @@ def cooperative():
     return rig
 
 
+def push_pair():
+    rig = Rig(
+        Camera((1.94, 1.26, 1.72), (0, -0.38, 0.24), fovy=35),
+        Light((0.35, 0.75, 1.0), (0, -0.4, 0.2), 1.65, 3.4),
+    )
+    b = Dressing(rig)
+    b.block("ground", BLACK, (0, 0, -0.035), (40, 40, 0.05))
+    b.block(
+        "platform",
+        Material((145, 163, 169), 0.75, 0, "rubber"),
+        (0, -0.38, -0.012),
+        (2.5, 2.8, 0.024),
+        0.003,
+    )
+    for k in ("left", "right"):
+        b.asset("dog", live=True, prefix=k + ".")
+        for x in (-0.055, 0.0, 0.055):
+            b.add(k + " bumper", sphere(0.04), RUBBER, pose((x, -0.286, 0.432)), k + ".base")
+    for i in range(-2, 13):
+        for x in (-0.94, 0.94):
+            b.block(
+                "distance marks",
+                ORANGE if i == 8 else IVORY,
+                (x, -0.03 - i * 0.10, 0.0002),
+                (0.18 if i == 8 else 0.08, 0.011, 0.0004),
+            )
+    for x in (-0.78, 0.78):
+        b.block("sidelines", IVORY, (x, -0.38, 0.0002), (0.009, 2.68, 0.0004))
+    b.block("crate", INK, (0, 0, 0), (1.16, 0.34, 0.48), 0.009, "crate")
+    for x in (-0.47, 0.47):
+        b.block("crate", BRASS, (x, 0, 0), (0.042, 0.343, 0.483), 0.002, "crate")
+    for x in (-0.30, 0.0, 0.30):
+        for sign in (-1, 1):
+            b.block(
+                "crate",
+                IVORY,
+                (x + sign * 0.036, 0, 0.241),
+                (0.018, 0.119, 0.002),
+                parent="crate",
+                angle=-sign * 0.7,
+            )
+    return rig
+
+
 def staircase():
     rig = Rig(
         Camera((1.65, -1.33, 1.09), (0, -0.21, 0.265), fovy=31),
@@ -417,6 +469,8 @@ def featured(key):
         rig = quadrupeds()
     elif key == "team_lift":
         rig = cooperative()
+    elif key in ("team_push", "solo_push"):
+        rig = push_pair()
     elif key == "stairs":
         rig = staircase()
     elif key in ("warehouse", "weak", "parallel"):

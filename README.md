@@ -25,10 +25,12 @@ With an installed package (`python -m pip install '.[studio]'`),
 `python -m robographics studio` runs in the foreground. Add `--background`
 to detach or `--stop` to stop a server started from the same directory.
 
-[Gallery](docs/studio.md#gallery) has twelve offline demonstrations. Camera Studio renders
+[Gallery](docs/studio.md#gallery) has fourteen offline demonstrations. Camera Studio renders
 four synchronized views. Rendering Lab compares materials, lighting and sensor settings.
 Data Generator saves training ZIPs and opens the recorded observations alongside the actions.
 Performance measures capture times on your local GPU.
+
+[**Watch two dogs push one crate**](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/team_push.mp4) or [switch between the paired trials in Studio](http://127.0.0.1:8768/#gallery/team_push). Two walking dogs kept yaw under 1°. Leaving the right dog standing turned the same crate 28.6°.
 
 [Cooperative lift](http://127.0.0.1:8768/#gallery/team_lift) shows the forces on two pads sharing a crate. [Watch the lift](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/team_lift.mp4) or [export a comparison](http://127.0.0.1:8768/#data/team_lift) with one pad left open.
 [Stair approach](http://127.0.0.1:8768/#gallery/stairs) follows one dog after a lateral push. [Watch the steps](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/stairs.mp4). Each observation interval retains 40 twelve-joint torque commands.

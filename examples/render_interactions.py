@@ -34,3 +34,4 @@ def render(key, fps):
 if __name__ == "__main__":
     render("team_lift", 10)
     render("stairs", 25)
+    render("team_push", 25)

@@ -143,6 +143,8 @@ def generate(studio, p, output, progress):
     if p.get("paired") == "1":
         if fresh:
             keys = [key, key]
+        elif key in ("team_push", "solo_push"):
+            keys = ["team_push", "solo_push"]
         elif key not in ("warehouse", "weak"):
             raise ValueError("Choose the SCARA transfer to capture paired grips")
         else:
@@ -179,6 +181,8 @@ def generate(studio, p, output, progress):
             rig.scene = plan.scene
             run = rig.recording
             pair = f"relay-transfer-{plan.seed}" if key in ("weak", "warehouse") else key
+            if key in ("team_push", "solo_push"):
+                pair = f"shared-push-{plan.seed}"
             if fresh:
                 live = runs[lane]
                 if (

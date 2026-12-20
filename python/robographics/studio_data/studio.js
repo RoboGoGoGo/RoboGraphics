@@ -638,8 +638,15 @@ function sceneInfo() {
         cell.outcome.passed ? "Passed" : "Missed",
       ]),
     );
-  $("switchTrial").hidden = !o;
+  const push = meta.gait?.push_mode;
+  if (push) pairs($("evidence"), [
+    ["Travel", (100 * meta.gait.travel).toFixed(1) + " cm"],
+    ["Crate yaw", meta.gait.yaw.toFixed(1) + "°"],
+    ["Impulse L / R", meta.gait.impulse.map(v => v.toFixed(2)).join(" / ") + " N s"],
+  ]);
+  $("switchTrial").hidden = !o && !push;
   $("switchTrial").textContent = state.scene === "weak" ? "See successful transfer" : "See missed grasp";
+  if (push) $("switchTrial").textContent = push === "both" ? "See one dog pushing" : "See both dogs pushing";
   $("openGenerator").disabled = !meta.exportable;
   $("generate").disabled = !meta.exportable || !!jobTimer;
   cameraInfo();
@@ -775,9 +782,9 @@ function estimate() {
     ? "Runs RoboPhysics on export. The preview shows the original recording."
     : "Reuses recorded motion. Only appearance varies.";
   $("physicsOption").hidden = !live;
-  $("pairOption").hidden = !live && !meta.source?.outcome;
+  $("pairOption").hidden = !live && !meta.source?.outcome && !meta.gait?.push_mode;
   if ($("pairOption").hidden) $("paired").checked = false;
-  $("pairText").textContent = live ? "Include comparison control" : "Include both grip trials";
+  $("pairText").textContent = live ? "Include comparison control" : meta.gait?.push_mode ? "Include both push trials" : "Include both grip trials";
   const n = Number($("countVariants").value) * ($("paired").checked ? 2 : 1);
   $("estimate").textContent = meta.exportable
     ? (n * (meta.frames - 1)).toLocaleString() +
@@ -807,7 +814,10 @@ function setupPanels(catalog) {
       }),
   );
   if (!catalog.items.some(([k]) => k.startsWith("physics-"))) $("source").hidden = true;
-  $("switchTrial").onclick = () => choose(state.scene === "weak" ? "warehouse" : "weak", true);
+  $("switchTrial").onclick = () => {
+    const alternate = {weak: "warehouse", warehouse: "weak", team_push: "solo_push", solo_push: "team_push"};
+    choose(alternate[state.scene], true);
+  };
   $("shot").onchange = (e) => changeShot(e.target.value);
   $("grid").onclick = () => setGrid(state.grid !== "1");
   const shortLabels = {

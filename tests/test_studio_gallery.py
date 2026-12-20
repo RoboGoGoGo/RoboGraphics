@@ -37,6 +37,21 @@ def test_standalone_gallery(studio, name):
             )
 
 
+def test_shared_push_trials(tmp_path, studio):
+    path = tmp_path / "push.zip"
+    generate(studio, {"scene": "team_push", "paired": "1"}, path, lambda *_: None)
+    a, b = manifest(path)
+    assert a["final_success"] and not b["final_success"]
+    assert a["start_group"] == b["start_group"] and a["pair"] == b["pair"]
+    np.testing.assert_array_equal(read(path, {}), read(path, {"episode": 1}))
+    for i in range(2):
+        row = read(path, {"episode": i, "channel": "telemetry"})
+        assert np.shape(row["commands"]) == (75, 960)
+    with ZipFile(path) as z:
+        loads = json.loads(z.read(a["folder"] + "/evaluation/physics.json"))["crate_forces_N"]
+        assert (np.array(loads)[:, :, 1] < -1).all(axis=1).any()
+
+
 def test_shared_lift_and_stair_telemetry(studio, tmp_path):
     stair = studio.request("/scene", {"scene": "stairs"})
     assert np.shape(stair["commands"]) == (125, 480)

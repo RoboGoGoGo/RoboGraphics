@@ -14,13 +14,24 @@ Open [Warehouse transfer](http://127.0.0.1:8768/#gallery/warehouse). Drag the ti
 | [Water channel](http://127.0.0.1:8768/#gallery/cascade) and [Flexible beam](http://127.0.0.1:8768/#gallery/beam) | Flow on changing surfaces and the validity of correspondences |
 | [Assembly bench](http://127.0.0.1:8768/#gallery/workbench) and [Parallel gripper](http://127.0.0.1:8768/#gallery/gripper) | The same jaw motion in context and in close-up |
 | [Cabinet door](http://127.0.0.1:8768/#gallery/door) | A probe pushes the panel from inside as the hinge rotates |
+| [Shared crate push](http://127.0.0.1:8768/#gallery/team_push) and [One dog pushing](http://127.0.0.1:8768/#gallery/solo_push) | Compare crate travel, yaw and the two impulse totals in the same world. |
 | [Cooperative lift](http://127.0.0.1:8768/#gallery/team_lift) | Read the crate height and pad loads. Inspect both moving cameras in Camera Studio. |
 | [Stair approach](http://127.0.0.1:8768/#gallery/stairs) | Watch a 1.5 N s push at 750 ms, then the approach to 12 mm steps. |
 | [Quadruped lanes](http://127.0.0.1:8768/#gallery/pack) | Eight independent dogs, with a camera mounted on the first chassis |
 
-All twelve demonstrations ship with the package. **Physics** lists additional recordings when a RoboPhysics replay archive is available. Use `--replays PATH` for an explicit archive. Local models loaded with `--model PATH` support camera inspection. Training export requires recorded actions.
+All fourteen demonstrations ship with the package. **Physics** lists additional recordings when a RoboPhysics replay archive is available. Use `--replays PATH` for an explicit archive. Local models loaded with `--model PATH` support camera inspection. Training export requires recorded actions.
 
 The gallery plays captured motion. Props such as racks, kitchen appliances and the cabinet pull add visual context. They have no collision or control behavior in these recordings. The twin cells cannot exchange objects or affect each other.
+
+**Shared crate push** and **One dog pushing** use the same starting state and
+3 kg crate. The second trial disables the right gait while keeping its posture
+controller active. Both trials advance over 30 cm. The gallery scores a trial
+as successful when final progress is at least 30 cm and absolute yaw is at
+most 10°. Reward is travel in metres minus 0.2 times absolute yaw in radians.
+These are illustrative training criteria. The two controllers have no shared
+planner. Select **Include both push trials** in Data Generator. Reshape each
+action to (40, 2, 12) to recover 1 kHz torques in left then right order.
+The evaluation sidecar contains each robot's force on the crate in world axes.
 
 **Cooperative lift** uses two independently controlled vertical and horizontal slides.
 The pads share a free body and a single contact solve. The gallery reports force components
@@ -32,12 +43,14 @@ and **Include comparison control** for a matched trial with the right pad open.
 The controller applies joint torques at 1 kHz. Reshape each 25 Hz action to
 (40, 12) in time-major order. The evaluation sidecar includes foot loads,
 joint names and the lateral disturbance. The dog contacts three treads in five seconds.
-Rebuild both recordings from this module with the sibling RoboAssets and
-[RoboPhysics](https://github.com/RoboGoGoGo/RoboPhysics/tree/8da9befebf1a11109b95a0a85fd345c0588ee6b7) on PYTHONPATH.
+Rebuild the shared and stair recordings from this module with the sibling RoboAssets and
+[RoboPhysics](https://github.com/RoboGoGoGo/RoboPhysics/tree/b2b5e21856f654e27b81bbe32ee1f4b83eee2765) on PYTHONPATH.
 
 ```sh
 python ../robophysics/benchmarks/locomotion.py stairs --seconds 5 --output stairs.npz
-python examples/record_interactions.py stairs.npz
+(cd ../robophysics && python -m benchmarks.team_push --walk both --output ../robographics/both.npz)
+(cd ../robophysics && python -m benchmarks.team_push --walk left --output ../robographics/left.npz)
+python examples/record_interactions.py stairs.npz both.npz left.npz
 python examples/render_interactions.py
 ```
 
