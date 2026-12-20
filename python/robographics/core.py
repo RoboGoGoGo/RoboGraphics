@@ -452,6 +452,14 @@ class WorldBatch:
         self._vertices = tuple(
             v if isinstance(v, DynamicMesh) else v + (coarse or b"") for v, _, coarse in meshes
         )
+        self._layout = tuple(meshes)
+        self._prepare_meshes()
+        self._poses = [part[0] for part in parts]
+        self._rows = np.empty((len(parts), 24), dtype="<f4")
+        self._rows[:, 16:] = [part[1] for part in parts]
+
+    def _prepare_meshes(self):
+        meshes = self._layout
         self._counts = []
         maps = {}
         uv = []
@@ -468,9 +476,6 @@ class WorldBatch:
             self._counts.append((n, index, len(coarse or b"") // 24))
         self._uv = b"".join(uv)
         self._maps = list(maps)
-        self._poses = [part[0] for part in parts]
-        self._rows = np.empty((len(parts), 24), dtype="<f4")
-        self._rows[:, 16:] = [part[1] for part in parts]
 
     def __len__(self):
         return len(self.scenes)
@@ -578,7 +583,9 @@ class Renderer:
                 worlds = self._active
         if not isinstance(worlds, WorldBatch):
             raise TypeError("Expected a Scene or prepared WorldBatch")
-        if self._active is not worlds:
+        if any(len(mesh._data) != worlds._counts[i][0] * 24 for i, mesh in worlds._dynamic.items()):
+            worlds._prepare_meshes()
+        if self._active is not worlds or self._active_counts is not worlds._counts:
             self._gpu.upload(
                 b"".join(v._data if isinstance(v, DynamicMesh) else v for v in worlds._vertices),
                 worlds._counts,
@@ -587,6 +594,7 @@ class Renderer:
                 worlds._draws,
             )
             self._active = worlds
+            self._active_counts = worlds._counts
             self._versions = {i: mesh.version for i, mesh in worlds._dynamic.items()}
         else:
             for i, mesh in worlds._dynamic.items():

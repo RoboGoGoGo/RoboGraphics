@@ -14,6 +14,7 @@ from .core import (
     WorldBatch,
     pose,
 )
+from .liquid import LiquidSurface
 from .shapes import box, cylinder, sphere
 
 __all__ = [
@@ -23,6 +24,7 @@ __all__ = [
     "DynamicMesh",
     "Frame",
     "Light",
+    "LiquidSurface",
     "Material",
     "Mesh",
     "Renderer",

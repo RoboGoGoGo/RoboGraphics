@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .core import Camera, DynamicMesh, Light, Material, Mesh, Scene, pose
+from .liquid import LiquidSurface
 from .shapes import sphere
 
 
@@ -172,7 +173,7 @@ class Motion:
         return cls(run["hz"], frames, vertices)
 
 
-def collision_rig(run, camera, light=None, *, particle_sides=10):
+def collision_rig(run, camera, light=None, *, particle_sides=10, smooth_water=True):
     """Visualize generic RoboPhysics tasks using the recorded collision surfaces."""
     rig = Rig(camera, light or Light())
     colors = [(47, 162, 163), (221, 135, 54), (94, 124, 178), (165, 170, 183)]
@@ -185,6 +186,13 @@ def collision_rig(run, camera, light=None, *, particle_sides=10):
         f = np.asarray(m["faces"]).reshape(-1, 3)
         key = str(i)
         if m.get("radius", 0) > 0 and not len(f):
+            if name == "Water" and smooth_water:
+                distances = np.linalg.norm(p[1:] - p[0], axis=1) if len(p) else np.empty(0)
+                spacing = distances[distances > 0].min() if np.any(distances > 0) else m["radius"]
+                mesh = LiquidSurface(p, spacing)
+                rig._surfaces[name] = mesh
+                rig.add(mesh, material, pose(), instance=i + 1, parent=name)
+                continue
             capacity = max(len(frame["vertices"][key]) // 3 for frame in run["frames"])
             mesh = sphere(m["radius"], sides=particle_sides)
             rig._particles[name] = rig.scene.add_instances(

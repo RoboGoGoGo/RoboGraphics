@@ -407,10 +407,18 @@ Use `collision_rig(run, camera)` and `Motion.from_record(run)` for the
 RoboPhysics replay format. `motion.apply(rig, i)` restores rigid transforms,
 local triangle vertices and particle positions at frame `i`. Instance IDs
 follow the mesh order starting at one. `rig.labels` maps names to IDs.
-A liquid or granular group has one ID. Its particles use instanced spheres
-with the recorded radius. Use `particle_sides=16` for finer silhouettes.
+Each liquid or granular group has one ID. Granular particles use instanced
+spheres with the recorded radius. Use `particle_sides=16` for finer silhouettes.
 The rig reserves space for the largest sample, including inlet growth.
-These are individual particles, without a reconstructed water surface.
+
+For RoboPhysics `Water` groups the renderer reconstructs a continuous
+surface from the particle density using surface nets. Supply
+`smooth_water=False` for individual spheres. For live simulation, add
+`rg.LiquidSurface(points, spacing)` to a scene and call `mesh.update(points)`
+as the particle positions and count change. Use the initial lattice spacing
+in metres. Surface generation runs on the CPU with a bounded grid. The GPU
+buffer grows as needed. The surface can smooth out isolated droplets.
+Its depth and masks describe the reconstructed surface.
 
 For live data, add a `robographics.DynamicMesh(vertices, faces)` to a scene
 once, then call `mesh.update(vertices, intact=mask)`. Supply an optional
