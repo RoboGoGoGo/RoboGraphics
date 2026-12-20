@@ -30,3 +30,37 @@ def test_sensor_projection_and_effects():
         SensorEffects(inverse_k1=-1).apply(frame, cal, seed=2)
     with pytest.raises(ValueError):
         calibrated_camera(dict(cal, camera_to_world_cv=np.diag([1, 1, -1, 1])))
+
+
+def test_mixed_resolutions_and_reuse(monkeypatch):
+    from robographics.sensors import SensorRenderer
+
+    calls = []
+
+    class Fake:
+        def __init__(self, width, height):
+            self.shape = height, width
+
+        def render_batch(self, scene, cameras):
+            calls.append((self.shape, len(cameras)))
+            values = np.broadcast_to(
+                np.arange(len(cameras))[:, None, None], (len(cameras), *self.shape)
+            )
+            return Frame(values, values, values, values)
+
+    monkeypatch.setattr("robographics.Renderer", Fake)
+    cal = {
+        "width": 64,
+        "height": 32,
+        "K": [[8, 0, 20], [0, 8, 10], [0, 0, 1]],
+        "camera_to_world_cv": np.eye(4),
+    }
+    views = {"a": cal, "b": dict(cal, width=128), "c": cal}
+    renderer = SensorRenderer()
+    for _ in range(2):
+        frames = renderer.render(None, views)
+        assert list(frames) == list(views)
+        assert frames["b"].rgb.shape == (32, 128)
+        assert np.all(frames["c"].depth == 1)
+    assert calls == [((32, 64), 2), ((32, 128), 1)] * 2
+    assert len(renderer.renderers) == 2

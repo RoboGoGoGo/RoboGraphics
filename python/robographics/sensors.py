@@ -92,3 +92,28 @@ class SensorEffects:
             )
             depth = np.where(valid, measured, 0).astype(depth.dtype)
         return Frame(rgb, depth, ids, normal)
+
+
+class SensorRenderer:
+    """Batch simultaneous views by resolution and reuse the render targets."""
+
+    def __init__(self, **options):
+        self.options = options
+        self.renderers = {}
+
+    def render(self, scene, calibrations):
+        """Return a named frame per calibrated view, preserving request order."""
+        from robographics import Renderer
+
+        groups = {}
+        for name, cal in calibrations.items():
+            camera = calibrated_camera(cal)
+            groups.setdefault((cal["width"], cal["height"]), {})[name] = camera
+        frames = {}
+        for size, cameras in groups.items():
+            if size not in self.renderers:
+                self.renderers[size] = Renderer(*size, **self.options)
+            batch = self.renderers[size].render_batch(scene, tuple(cameras.values()))
+            for i, name in enumerate(cameras):
+                frames[name] = Frame(*(channel[i] for channel in batch))
+        return {name: frames[name] for name in calibrations}
