@@ -73,13 +73,15 @@ def _surface(visual, gltf):
     )
     opts = {}
     if mat.alphaMode == "BLEND":
-        raise ValueError("Use opaque or alpha-masked materials for sensor rendering")
+        from dataclasses import replace
+
+        paint = replace(paint, opacity=float(factor[3]), blend_texture=True)
     if mat.baseColorTexture is not None:
         pixels = np.array(mat.baseColorTexture.convert("RGBA"))
         if mat.alphaMode == "MASK":
             cutoff = 0.5 if mat.alphaCutoff is None else mat.alphaCutoff
             pixels[..., 3] = np.where(pixels[..., 3] * factor[3] >= 255 * cutoff, 255, 0)
-        elif gltf:
+        elif gltf and mat.alphaMode != "BLEND":
             pixels[..., 3] = 255
         opts["texture"] = pixels
     elif mat.alphaMode == "MASK" and factor[3] < (

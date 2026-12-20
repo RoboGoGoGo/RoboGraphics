@@ -8,7 +8,7 @@ import numpy as np
 
 from ._native import Engine
 
-_FINISH = ("plain", "oak", "oak_cross", "brushed", "stone")
+_FINISH = ("plain", "oak", "oak_cross", "brushed", "stone", "fabric", "rubber")
 
 
 def _vector(v):
@@ -63,6 +63,32 @@ class Camera:
     intrinsics: tuple | None = None
     ortho_height: float | None = None
 
+    def calibration(self, width, height):
+        """Rectified perspective calibration, with right/down/forward sensor axes."""
+        if self.ortho_height is not None or any(
+            type(v) is not int or v < 1 for v in (width, height)
+        ):
+            raise ValueError("Expected a perspective camera and positive image dimensions")
+        self.matrix(width, height)
+        forward = unit(np.subtract(self.target, self.eye))
+        right = unit(np.cross(forward, self.up))
+        rotation = np.column_stack((right, np.cross(forward, right), forward))
+        f = float(height / (2 * np.tan(np.deg2rad(self.fovy / 2))))
+        fx, fy, cx, cy = (
+            self.intrinsics
+            if self.intrinsics is not None
+            else (f, f, (width - 1) / 2, (height - 1) / 2)
+        )
+        return {
+            "width": width,
+            "height": height,
+            "K": [[float(fx), 0, float(cx)], [0, float(fy), float(cy)], [0, 0, 1]],
+            "camera_to_world_cv": pose(self.eye, rotation).tolist(),
+            "near_clip_m": float(self.near),
+            "far_clip_m": float(self.far),
+            "exposure": float(self.exposure),
+        }
+
     def matrix(self, width, height):
         """Return world to WebGPU clip coordinates, with positive axial depth."""
         if not (
@@ -109,6 +135,32 @@ class Light:
     target: tuple = (0, 0, 0)
     radius: float = 1.0
     intensity: float = 3.2
+    color: tuple = (1.0, 0.93, 0.84)
+    sky: tuple = (0.51, 0.58, 0.71)
+    ground: tuple = (0.13, 0.11, 0.10)
+    reflection: float = 1.0
+    rotation: float = 0.0
+    softness: float = 1.4
+    fill: tuple = (0.0, 0.0, 0.0)
+
+    def environment(self):
+        """Linear RGB radiance, studio rotation (radians) and shadow filter radius."""
+        values = np.array(
+            [
+                *_vector(self.color),
+                self.softness,
+                *_vector(self.sky),
+                self.reflection,
+                *_vector(self.ground),
+                self.rotation,
+                *_vector(self.fill),
+                0.0,
+            ],
+            dtype=float,
+        )
+        if not np.isfinite(values).all() or np.any(np.delete(values, 11) < 0):
+            raise ValueError("Expected finite nonnegative lighting and a finite rotation")
+        return values
 
     def matrix(self):
         if not (0 < self.radius < np.inf and 0 <= self.intensity < np.inf):
@@ -130,11 +182,15 @@ class Material:
     metallic: float = 0.0
     finish: str = "plain"
     scale: float = 1.0
+    opacity: float = 1.0
+    blend_texture: bool = False
 
     def pack(self, instance):
         c = _vector(self.color)
         if (
-            np.any(c < 0)
+            type(self.blend_texture) is not bool
+            or not 0 <= self.opacity <= 1
+            or np.any(c < 0)
             or np.any(c > 255)
             or not (
                 0.05 <= self.roughness <= 1 and 0 <= self.metallic <= 1 and 0 < self.scale < np.inf
@@ -148,7 +204,7 @@ class Material:
             instance,
             self.roughness,
             self.metallic,
-            _FINISH.index(self.finish),
+            _FINISH.index(self.finish) + 0.5 * (1 - self.opacity) + 8 * self.blend_texture,
             self.scale,
         ]
 
@@ -341,7 +397,7 @@ class CameraBatch:
 
     def __init__(self, width, height, cameras):
         self._size = (width, height)
-        # The shader uses 44 floats. Each uniform starts at a 256-byte boundary.
+        # The shader uses 60 floats. Each uniform starts at a 256-byte boundary.
         rows = np.zeros((len(cameras), 64), dtype="<f4")
         for row, camera in zip(rows, cameras, strict=True):
             if not isinstance(camera, Camera):
@@ -550,13 +606,14 @@ class Renderer:
         for i, scene in enumerate(worlds.scenes):
             light = scene.light
             if light is not last:
-                lighting = (light.matrix().T.ravel(), unit(light.direction))
+                lighting = (light.matrix().T.ravel(), unit(light.direction), light.environment())
                 last = light
             row = uniforms[i] if len(worlds) > 1 else uniforms
             row[..., 16:32] = lighting[0]
             row[..., 39] = 0 if self._training else light.radius
             row[..., 40:43] = lighting[1]
             row[..., 43] = light.intensity
+            row[..., 44:60] = lighting[2]
         if not np.isfinite(uniforms).all():
             raise ValueError("Nonfinite light")
         device_poses = tensor and getattr(transforms, "is_cuda", False)

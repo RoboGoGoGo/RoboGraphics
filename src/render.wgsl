@@ -4,6 +4,10 @@ struct Camera {
     eye: vec4f,
     forward: vec4f,
     sun: vec4f,
+    key: vec4f,
+    sky: vec4f,
+    ground: vec4f,
+    fill: vec4f,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
@@ -33,8 +37,24 @@ fn rotate(v: Vertex) -> mat3x3f {
     return mat3x3f(v.x.xyz,v.y.xyz,v.z.xyz);
 }
 
-@vertex fn light_vertex(v: Vertex) -> @builtin(position) vec4f {
-    return camera.light_view * vec4f(rotate(v) * v.p + v.center.xyz, 1.);
+struct Shadow {
+    @builtin(position) clip: vec4f,
+    @location(0) @interpolate(flat) finish: f32,
+}
+
+// Screen-door coverage. One visibility decision for every sensor attachment.
+fn covered(p: vec2f, finish:f32, alpha:f32) -> bool {
+    let coverage = (1. - 2.*fract(finish))*alpha;
+    let threshold = fract(52.982*fract(dot(floor(p),vec2f(.06711056,.00583715))));
+    return coverage > threshold;
+}
+
+@vertex fn light_vertex(v: Vertex) -> Shadow {
+    return Shadow(camera.light_view * vec4f(rotate(v) * v.p + v.center.xyz, 1.),v.surface.z);
+}
+
+@fragment fn light_fragment(v:Shadow) {
+    if (!covered(v.clip.xy,v.finish,1.)) { discard; }
 }
 
 fn to_camera(v: Vertex) -> Varying {
@@ -56,7 +76,7 @@ fn visibility(p:vec3f, n:vec3f) -> f32 {
     var s = 0.;
     for (var i = -1; i<=1; i++) {
         for (var j = -1; j<=1; j++) {
-            s += textureSampleCompareLevel(shadow_map,shadow_sampler,uv+vec2f(f32(i),f32(j))*1.4*texel, light.z-.00007);
+            s += textureSampleCompareLevel(shadow_map,shadow_sampler,uv+vec2f(f32(i),f32(j))*camera.key.w*texel, light.z-.00007);
         }
     }
     return s / 9.;
@@ -90,15 +110,24 @@ fn grain(p:vec3f, kind:f32, scale:f32) -> f32 {
     }
     let st = vec2f(p.x+.33*p.z,p.y+p.z)*scale;
     if(kind<3.5) {return .84+.32*noise(st*vec2f(18.,1900.));}
-    return .77 + .25*noise(st*19.) + .19*noise(st*960.);
+    if(kind<4.5) {return .77 + .25*noise(st*19.) + .19*noise(st*960.);}
+    if(kind<5.5) {
+        let weave=sin(2300.*st.x)*sin(2300.*st.y);
+        return .91+.18*weave+.18*noise(st*530.);
+    }
+    return .88+.24*noise(st*1400.);
 }
 
 // Approximate sky and studio softboxes for image-independent specular reflections.
-fn studio(d:vec3f, rough:f32)->vec3f {
-    let sky = mix(vec3f(.085,.071,.065),vec3f(.52,.64,.79),smoothstep(-.35,.45,d.z));
+fn studio(ray:vec3f, rough:f32)->vec3f {
+    let c=cos(camera.ground.w);
+    let s=sin(camera.ground.w);
+    let d=vec3f(c*ray.x-s*ray.y,s*ray.x+c*ray.y,ray.z);
+    let sky = mix(camera.ground.rgb*vec3f(.085,.071,.065)/vec3f(.13,.11,.10),
+                  camera.sky.rgb*vec3f(.52,.64,.79)/vec3f(.51,.58,.71),smoothstep(-.35,.45,d.z));
     let band = smoothstep(.78-.5*rough, .92, abs(d.x)) * smoothstep(-.6,.2,d.z);
     let strip = smoothstep(.88-rough*.4,.99,dot(d,normalize(vec3f(-.32,-.85,.42))));
-    return sky + (1.-rough)*(1.75*band+3.*strip);
+    return camera.sky.w*(sky + (1.-rough)*(1.75*band+3.*strip));
 }
 
 struct Frame {
@@ -111,6 +140,7 @@ struct Frame {
 @vertex fn vertex(v:Vertex) -> Varying {return to_camera(v);}
 
 @fragment fn fragment(v: Varying) -> Frame {
+    if (!covered(v.clip.xy,v.surface.z,1.)) { discard; }
     return shade(v,vec3f(1.),vec2f(1.));
 }
 
@@ -126,7 +156,7 @@ fn shade(v: Varying, albedo:vec3f, params:vec2f) -> Frame {
     let vh = clamp(dot(view,h),0.,1.);
     let rough = max(.05,v.surface.x*params.x);
     let metal = v.surface.y*params.y;
-    let base = albedo * v.paint.xyz * grain(v.local,v.surface.z,v.surface.w);
+    let base = albedo * v.paint.xyz * grain(v.local,floor(v.surface.z)%8.,v.surface.w);
     let f0 = mix(vec3f(.04),base,metal);
     // Cook-Torrance BRDF with GGX distribution and Schlick masking and Fresnel.
     let a = rough*rough;
@@ -138,12 +168,12 @@ fn shade(v: Varying, albedo:vec3f, params:vec2f) -> Frame {
     let f = f0 + (1.-f0)*pow(1.-vh,5.);
     let diffuse = base*(1.-metal);
     let direct = ((1.-f)*diffuse/3.14159265 + f*distribution*mask)*nl*camera.sun.w;
-    let ambient = mix(vec3f(.13,.11,.10),vec3f(.51,.58,.71),n.z*.5+.5);
+    let ambient = mix(camera.ground.rgb,camera.sky.rgb,n.z*.5+.5) + camera.fill.rgb * max(0.,dot(n,normalize(vec3f(-l.xy,0.35))));
     let reflected = studio(reflect(-view,n),rough)*(f0+(1.-f0)*pow(1.-nv,5.));
     var shadow = 1.;
     if (camera.forward.w > 0.) {shadow = visibility(v.world,n);}
     let indirect = (diffuse*ambient+reflected) * mix(.42,1.,mix(1.,shadow,smoothstep(0.,.48,nl)));
-    let radiance = (direct*shadow*vec3f(1.,.93,.84)+indirect)*camera.eye.w;
+    let radiance = (direct*shadow*camera.key.rgb+indirect)*camera.eye.w;
     let tone = (radiance*(2.51*radiance+.03))/(radiance*(2.43*radiance+.59)+.14);
     var out:Frame;
     out.color = vec4f(pow(clamp(tone,vec3f(0.),vec3f(1.)),vec3f(1./2.2)),1.);
@@ -176,19 +206,21 @@ struct Textured {
 @fragment fn textured_fragment(v:Textured) -> Frame {
     let color=textureSample(albedo_map,surface_sampler,v.uv);
     let rm=textureSample(properties_map,surface_sampler,v.uv).gb;
-    if (color.a<.5) { discard; }
+    if (!covered(v.clip.xy,v.surface.z,select(step(.5,color.a),color.a,v.surface.z>=8.))) { discard; }
     return shade(Varying(v.clip,v.world,v.normal,v.local,v.paint,v.surface),color.rgb,rm);
 }
 
 struct Mask {
     @builtin(position) clip: vec4f,
     @location(0) uv: vec2f,
+    @location(1) @interpolate(flat) finish:f32,
 }
 
 @vertex fn mask_vertex(v:Vertex,@location(8) uv:vec2f) -> Mask {
-    return Mask(camera.light_view * vec4f(rotate(v) * v.p + v.center.xyz,1.),uv);
+    return Mask(camera.light_view * vec4f(rotate(v) * v.p + v.center.xyz,1.),uv,v.surface.z);
 }
 
 @fragment fn mask_fragment(v:Mask) {
-    if (textureSample(albedo_map,surface_sampler,v.uv).a<.5) { discard; }
+    let alpha=textureSample(albedo_map,surface_sampler,v.uv).a;
+    if (!covered(v.clip.xy,v.finish,select(step(.5,alpha),alpha,v.finish>=8.))) { discard; }
 }

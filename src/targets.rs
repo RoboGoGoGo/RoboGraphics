@@ -3,7 +3,7 @@ use super::OUTPUTS;
 use wgpu as g;
 
 pub const MAX_VIEWS: u32 = 256;
-pub const UNIFORM_SIZE: u64 = 176;
+pub const UNIFORM_SIZE: u64 = 240;
 pub const UNIFORM_STRIDE: u64 = 256;
 
 pub struct Targets {

@@ -27,6 +27,7 @@ def calibrated_camera(calibration):
         eye,
         eye + t[:3, 2],
         up=-t[:3, 1],
+        exposure=calibration.get("exposure", 1.0),
         near=calibration.get("near_clip_m", 0.005),
         far=calibration.get("far_clip_m", 100.0),
         intrinsics=(k[0, 0], k[1, 1], k[0, 2], k[1, 2]),

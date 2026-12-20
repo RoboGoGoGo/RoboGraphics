@@ -82,6 +82,35 @@ Reuse the renderer, scene and meshes. Repeated references to one `Mesh` share a 
 - `Material` takes sRGB values in 0–255, roughness in 0.05–1 and metallic fraction in 0–1. Finishes include `plain`, `oak`, `oak_cross`, `brushed` and `stone`.
 - The shaders use a GGX lighting model, procedural studio reflections, tone mapping and a filtered directional shadow map. Set the light target and radius to cover the interaction area.
 
+### Lighting and visual variation
+
+Change the direct light `color`, hemispherical `sky` and `ground` radiance,
+opposing `fill` and the intensity (`reflection`) and rotation (`rotation` in
+radians) of the studio reflections. `softness` sets the shadow filter radius
+in texels. All lighting colors use linear RGB. The `fabric` and `rubber`
+finishes stay attached to the part. Opacity uses deterministic screen-door
+coverage in the camera and shadow passes. A transmitted pixel keeps the
+background object's depth, ID and normal. This approximation can produce
+visible stipple and does not model refraction or multiple glass layers.
+
+```python
+from robographics.variation import vary
+
+domain = vary(scene, [camera], seed=73, center=(0, 0, 0.05), radius=0.35,
+              backdrop=True, camera_jitter=0.01, protected=(2,))
+view = renderer.render(domain.scene, domain.cameras[0])
+calibration = domain.cameras[0].calibration(renderer.width, renderer.height)
+```
+
+Sample once per episode. Reuse the seed for matched trials. The new scene
+shares live poses and deforming meshes with the original. It samples lighting,
+exposure, eye offsets in metres, material brightness, roughness and texture
+scale. `protected` fixes the materials of named instance IDs. Pass your own
+RGB image as `backdrop` or use `True` for a procedural wall behind the target.
+For scenes without a floor mesh, set `floor_z` and `clutter` to add a plane
+and props outside the interaction radius. These are visual occluders with
+IDs in `domain.extras`. They add no physical contacts.
+
 ## GPU visibility and detail
 
 Use `Renderer(320, 240, culling=True)` on adapters with multi-draw indirect and indirect first-instance support. A compute shader tests transformed mesh bounds against each camera frustum, then writes draw commands in placement order. Studio shadows retain full geometry, including off-camera casters. Small dense scenes can use the default direct path.
@@ -126,7 +155,7 @@ moved = renderer.render(scene, camera)
 
 - Assets are converted to metres and Z up. GLB and glTF default to Y up, OBJ and STL to Z up. Supply `scale=0.001` for millimetres. Node scales and reflections are baked into geometry.
 - Reuse an `Asset` to place multiple copies. Each placement takes consecutive instance IDs in `asset.parts` order. `asset.bounds` gives minimum and maximum coordinates in the asset frame.
-- The renderer supports base color, roughness and metallic factors, RGB/RGBA base color maps and packed glTF metallic-roughness maps. Alpha masks cut holes in color, depth, labels, normals and shadows. Translucent glTF blend materials raise an error.
+- The renderer supports base color, roughness and metallic factors, RGB/RGBA base color maps and packed glTF metallic-roughness maps. Alpha masks cut holes in color, depth, labels, normals and shadows. glTF `BLEND` uses the same screen-door transparency as `Material(opacity=...)`.
 - For your own mesh, pass `uv=coordinates, texture=rgb` to `Mesh`. UVs use the upper-left image origin and repeat outside the unit square. Textures are uint8 arrays. Alpha values under 128 are discarded. For `metallic_roughness=map`, green modulates roughness and blue modulates metallic strength.
 
 ## Camera outputs

@@ -130,12 +130,12 @@ fn pipeline(
             },
         }),
         multisample: Default::default(),
-        fragment: if shadow && !textured {
-            None
-        } else {
+        fragment: {
             Some(g::FragmentState {
                 module: code,
-                entry_point: Some(if shadow {
+                entry_point: Some(if shadow && !textured {
+                    "light_fragment"
+                } else if shadow {
                     "mask_fragment"
                 } else if textured {
                     "textured_fragment"
