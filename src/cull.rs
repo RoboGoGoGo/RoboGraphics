@@ -5,7 +5,7 @@ use pyo3::{exceptions::PyValueError, PyResult};
 
 pub struct Culling {
     pub pipeline: g::ComputePipeline,
-    bounds: g::Buffer,
+    pub(super) bounds: g::Buffer,
     pub commands: g::Buffer,
     group: g::BindGroup,
     pub starts: Vec<u32>,
@@ -90,7 +90,7 @@ impl Culling {
         let bounds = device.create_buffer_init(&g::util::BufferInitDescriptor {
             label: Some("local bounds"),
             contents: &data,
-            usage: g::BufferUsages::STORAGE,
+            usage: g::BufferUsages::STORAGE | g::BufferUsages::COPY_DST,
         });
         let pipeline = device.create_compute_pipeline(&g::ComputePipelineDescriptor {
             label: Some("visibility"),

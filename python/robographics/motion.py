@@ -1,10 +1,57 @@
-"""Rigid-frame bindings for procedural models and recorded simulator trajectories."""
+"""Rigid and deforming surface bindings for procedural models and recorded simulator trajectories."""
 
 from dataclasses import dataclass
 
 import numpy as np
 
-from .core import Camera, Light, Material, Mesh, Scene, pose
+from .core import Camera, DynamicMesh, Light, Material, Mesh, Scene, pose
+from .shapes import sphere
+
+
+class BondSurface:
+    """Visual connectors for a RoboPhysics bonded network. Node collisions remain separate."""
+
+    def __init__(self, points, bonds, radius):
+        self.bonds = np.array(bonds, copy=True)
+        self.radius = radius
+        if (
+            self.bonds.ndim != 2
+            or self.bonds.shape[1] != 2
+            or not len(self.bonds)
+            or self.bonds.dtype.kind not in "iu"
+            or self.bonds.min() < 0
+            or self.bonds.max() >= len(points)
+            or not 0 < radius < np.inf
+        ):
+            raise ValueError("Expected node pairs and a positive connector radius")
+        # Four sides per connector. The end caps are inside the node spheres.
+        faces = [[j, (j + 1) % 4, j + 4] for j in range(4)] + [
+            [(j + 1) % 4, (j + 1) % 4 + 4, j + 4] for j in range(4)
+        ]
+        faces = np.asarray(faces) + 8 * np.arange(len(bonds))[:, None, None]
+        self.mesh = DynamicMesh(self._vertices(points), faces.reshape(-1, 3))
+
+    def _vertices(self, points):
+        p = np.asarray(points, dtype=float)
+        if p.ndim != 2 or p.shape[1] != 3 or len(p) <= self.bonds.max():
+            raise ValueError("Expected XYZ node positions")
+        ends = p[self.bonds]
+        d = ends[:, 1] - ends[:, 0]
+        d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-15)
+        u = np.cross(d, np.eye(3)[np.argmin(np.abs(d), axis=1)])
+        u /= np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-15)
+        v = np.cross(d, u)
+        ring = np.stack((u, v, -u, -v), axis=1) * self.radius
+        return (ends[:, :, None, :] + ring[:, None, :, :]).reshape(-1, 3)
+
+    def update(self, state):
+        """Read one world observation, including permanent or restored bond failures."""
+        live = np.asarray(state["material.intact"])
+        if live.shape != (len(self.bonds),) or not np.isin(live, [0, 1]).all():
+            raise ValueError("Expected the intact flag for each bond")
+        self.mesh.update(
+            self._vertices(state["material.position"]), intact=np.repeat(live.astype(bool), 8)
+        )
 
 
 class Rig:
@@ -14,6 +61,9 @@ class Rig:
         self.scene = Scene(light)
         self.camera = camera
         self._groups = {}
+        self._surfaces = {}
+        self._particles = {}
+        self.labels = {}
 
     def add(self, mesh, material, transform, *, instance, parent=None):
         part = self.scene.add(mesh, material, transform, instance=instance)
@@ -21,8 +71,22 @@ class Rig:
             self._groups.setdefault(parent, []).append((part, part.copy()))
         return part
 
-    def update(self, poses):
+    def update(self, poses, vertices=None):
         """Apply absolute world matrices. Unbound parts stay fixed."""
+        if self._surfaces or self._particles:
+            if vertices is None:
+                raise ValueError("This rig needs the recorded vertices for each frame")
+            for name, mesh in self._surfaces.items():
+                mesh.update(np.asarray(vertices[name]).reshape(-1, 3))
+            for name, matrices in self._particles.items():
+                xyz = np.asarray(vertices[name], dtype=float).reshape(-1, 3)
+                if len(xyz) > len(matrices) or not np.isfinite(xyz).all():
+                    raise ValueError("Invalid particle cloud or capacity exceeded")
+                # Unused slots collapse to zero area in both color and shadow passes.
+                active = matrices[: len(xyz)]
+                active[:] = poses[name]
+                active[:, :3, 3] += xyz @ poses[name][:3, :3].T
+                matrices[len(xyz) :, :3, :] = 0
         for name, group in self._groups.items():
             T = poses[name]
             for part, local in group:
@@ -33,9 +97,10 @@ class Rig:
 class Motion:
     hz: int
     frames: list
+    vertices: list | None = None
 
     def apply(self, rig, index):
-        rig.update(self.frames[index])
+        rig.update(self.frames[index], None if self.vertices is None else self.vertices[index])
 
     @classmethod
     def from_record(cls, run):
@@ -50,25 +115,50 @@ class Motion:
             {k: matrix(row) for k, row in zip(names, f["poses"], strict=True)}
             for f in run["frames"]
         ]
-        return cls(run["hz"], frames)
+        if len(set(names)) != len(names):
+            raise ValueError("Ambiguous frame names in replay")
+        vertices = [
+            {names[int(i)]: v for i, v in f.get("vertices", {}).items()} for f in run["frames"]
+        ]
+        return cls(run["hz"], frames, vertices)
 
 
-def collision_rig(run, camera, light=None):
+def collision_rig(run, camera, light=None, *, particle_sides=10):
     """Visualize generic RoboPhysics tasks using the recorded collision surfaces."""
     rig = Rig(camera, light or Light())
     colors = [(47, 162, 163), (221, 135, 54), (94, 124, 178), (165, 170, 183)]
     for i, m in enumerate(run["mesh"]):
         p = np.asarray(m["xyz"]).reshape(-1, 3)
+        name = run["aliases"].get(m["name"], m["name"])
+        rig.labels[name] = i + 1
+        color = tuple(bytes.fromhex(m["color"][1:])) if "color" in m else colors[i % len(colors)]
+        material = Material(color, 0.17 if name == "Water" else 0.52)
         f = np.asarray(m["faces"]).reshape(-1, 3)
+        key = str(i)
+        if m.get("radius", 0) > 0 and not len(f):
+            capacity = max(len(frame["vertices"][key]) // 3 for frame in run["frames"])
+            mesh = sphere(m["radius"], sides=particle_sides)
+            rig._particles[name] = rig.scene.add_instances(
+                mesh, max(1, capacity), material, instance=i + 1
+            )
+            continue
+        if key in run["frames"][0].get("vertices", {}):
+            mesh = DynamicMesh(p, f)
+            rig._surfaces[name] = mesh
+            rig.add(mesh, material, pose(), instance=i + 1, parent=name)
+            continue
+        if not len(f):
+            raise ValueError("Expected a triangle surface or particle radius")
         a, b, c = p[f].transpose(1, 0, 2)
         # Poles of a revolved collision shape can have repeated vertices.
         valid = np.linalg.norm(np.cross(b - a, c - a), axis=1) > 0
-        name = run["aliases"].get(m["name"], m["name"])
         rig.add(
             Mesh(p, f[valid]),
-            Material(colors[i % len(colors)]),
+            material,
             pose(),
             instance=i + 1,
             parent=name,
         )
+    if rig._particles or rig._surfaces:
+        Motion.from_record({**run, "frames": run["frames"][:1]}).apply(rig, 0)
     return rig

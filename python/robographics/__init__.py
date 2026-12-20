@@ -4,6 +4,7 @@ from .assets import Asset, load_asset
 from .core import (
     Camera,
     CameraBatch,
+    DynamicMesh,
     Frame,
     Light,
     Material,
@@ -19,6 +20,7 @@ __all__ = [
     "Asset",
     "Camera",
     "CameraBatch",
+    "DynamicMesh",
     "Frame",
     "Light",
     "Material",

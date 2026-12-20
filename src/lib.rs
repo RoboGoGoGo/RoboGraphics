@@ -34,6 +34,7 @@ type Draw = (std::ops::Range<u32>, std::ops::Range<u32>, usize);
 
 struct Model {
     vertices: g::Buffer,
+    meshes: Vec<(std::ops::Range<u32>, usize)>,
     instances: g::Buffer,
     draws: Vec<Vec<Draw>>,
     offsets: Vec<usize>,
@@ -458,9 +459,9 @@ impl Engine {
         let vertices = self
             .device
             .create_buffer_init(&g::util::BufferInitDescriptor {
-                label: Some("static meshes"),
+                label: Some("mesh geometry"),
                 contents: vertices,
-                usage: g::BufferUsages::VERTEX,
+                usage: g::BufferUsages::VERTEX | g::BufferUsages::COPY_DST,
             });
         let instances = self.device.create_buffer(&g::BufferDescriptor {
             label: Some("instance data"),
@@ -482,11 +483,44 @@ impl Engine {
         self.model = Some(Model {
             culling,
             vertices,
+            meshes,
             instances,
             draws,
             offsets,
             surfaces,
         });
+        Ok(())
+    }
+
+    /// Replace only the selected triangle data. The layout and draw order stay fixed.
+    fn update_mesh(&self, index: usize, data: &[u8]) -> PyResult<()> {
+        let model = self
+            .model
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("No scene"))?;
+        let (range, _) = model
+            .meshes
+            .get(index)
+            .ok_or_else(|| PyValueError::new_err("Unknown mesh"))?;
+        if data.len() != range.len() * 24 {
+            return Err(PyValueError::new_err("Mesh size changed"));
+        }
+        self.queue
+            .write_buffer(&model.vertices, u64::from(range.start) * 24, data);
+        if let Some(culling) = &model.culling {
+            let extent = cull::limits(data)
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>();
+            for (mesh, instances, _) in model.draws.iter().flatten() {
+                if mesh == range {
+                    for i in instances.clone() {
+                        self.queue
+                            .write_buffer(&culling.bounds, u64::from(i) * 48, &extent);
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

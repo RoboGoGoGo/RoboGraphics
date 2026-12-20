@@ -234,12 +234,61 @@ class Mesh:
         return result
 
 
+class DynamicMesh(Mesh):
+    """Fixed triangle slots with changing positions, face normals and optional tears."""
+
+    def __init__(self, vertices, faces):
+        self._faces = np.array(faces, copy=True)
+        self.triangles = len(self._faces)
+        self._shape = np.shape(vertices)
+        if (
+            len(self._shape) != 2
+            or self._shape[1] != 3
+            or not self.triangles
+            or self._faces.shape != (self.triangles, 3)
+            or self._faces.dtype.kind not in "iu"
+            or self._faces.min() < 0
+            or self._faces.max() >= self._shape[0]
+        ):
+            raise ValueError("Expected vertices and valid triangle indices")
+        self._surface = self._coarse = None
+        self.version = 0
+        self.update(vertices)
+
+    def with_lod(self, coarse):
+        raise ValueError("Dynamic meshes require full resolution")
+
+    def update(self, vertices, *, intact=None):
+        """Supply local vertices and an optional boolean per triangle. Missing faces collapse."""
+        p = np.asarray(vertices, dtype=float)
+        if p.shape != self._shape or not np.isfinite(p).all():
+            raise ValueError("Expected finite vertices with the original shape")
+        a = p[self._faces]
+        if intact is not None:
+            mask = np.asarray(intact)
+            if mask.shape != (self.triangles,) or mask.dtype.kind != "b":
+                raise ValueError("Expected one boolean per triangle")
+            a[~mask] = 0
+        n = np.cross(a[:, 1] - a[:, 0], a[:, 2] - a[:, 0])
+        lengths = np.linalg.norm(n, axis=1)
+        n[lengths == 0] = (0, 0, 1)
+        n /= np.where(lengths == 0, 1, lengths)[:, None]
+        packed = np.empty((self.triangles, 3, 6), dtype="<f4")
+        packed[:, :, :3] = a
+        packed[:, :, 3:] = n[:, None, :]
+        if not np.isfinite(packed).all():
+            raise ValueError("Invalid vertex data")
+        self._data = packed.tobytes()
+        self.version += 1
+
+
 class Scene:
     """Repeated meshes are grouped automatically. Set returned part poses between frames."""
 
     def __init__(self, light=Light()):
         self.light = light
         self._parts = {}
+        self._arrays = {}
         self._revision = 0
 
     @property
@@ -266,6 +315,18 @@ class Scene:
         self._parts.setdefault(mesh, []).append((transform, material.pack(instance)))
         self._revision += 1
         return transform
+
+    def add_instances(self, mesh, count, material=Material(), *, instance):
+        """Return live contiguous pose matrices for a group sharing one material and ID."""
+        if not isinstance(mesh, Mesh) or type(count) is not int or count < 1:
+            raise ValueError("Expected a mesh and a positive instance count")
+        packed = material.pack(instance)
+        poses = np.repeat(np.eye(4)[None], count, axis=0)
+        parts = self._parts.setdefault(mesh, [])
+        self._arrays[mesh, len(parts)] = poses
+        parts.extend((t, packed) for t in poses)
+        self._revision += 1
+        return poses
 
 
 class Frame(NamedTuple):
@@ -310,22 +371,37 @@ class WorldBatch:
         self._draws = []
         self._offsets = [0]
         meshes = {}
+        self._arrays = []
+        self._dynamic = {}
         parts = []
         for scene in self.scenes:
             draws = []
+            scene_arrays = {}
+            for (mesh, start), poses in scene._arrays.items():
+                scene_arrays.setdefault(mesh, []).append((start, poses))
             for mesh, group in scene._parts.items():
-                index = meshes.setdefault((mesh._data, mesh._surface, mesh._coarse), len(meshes))
+                if isinstance(mesh, DynamicMesh):
+                    index = meshes.setdefault((mesh, None, None), len(meshes))
+                    self._dynamic[index] = mesh
+                else:
+                    index = meshes.setdefault(
+                        (mesh._data, mesh._surface, mesh._coarse), len(meshes)
+                    )
+                for start, poses in scene_arrays.get(mesh, ()):
+                    self._arrays.append((len(parts) + start, poses))
                 draws.append((index, len(group)))
                 parts.extend(group)
             self._draws.append(draws)
             self._offsets.append(len(parts))
-        self._vertices = tuple(v + (coarse or b"") for v, _, coarse in meshes)
+        self._vertices = tuple(
+            v if isinstance(v, DynamicMesh) else v + (coarse or b"") for v, _, coarse in meshes
+        )
         self._counts = []
         maps = {}
         uv = []
         textured = any(surface is not None for _, surface, _ in meshes)
         for data, surface, coarse in meshes:
-            n = len(data) // 24
+            n = len(data._data if isinstance(data, DynamicMesh) else data) // 24
             index = 0
             if textured:
                 coords, images = (
@@ -345,7 +421,18 @@ class WorldBatch:
 
     def transforms(self):
         """Snapshot of flat world, mesh, instance order. Pass a modified copy to render_worlds."""
-        return np.asarray(self._poses, dtype="<f4")
+        if not self._arrays:
+            return np.asarray(self._poses, dtype="<f4")
+        result = np.empty((len(self._poses), 4, 4), dtype="<f4")
+        i = 0
+        for start, group in self._arrays:
+            if start > i:
+                result[i:start] = self._poses[i:start]
+            i = start + len(group)
+            result[start:i] = group
+        if i < len(result):
+            result[i:] = self._poses[i:]
+        return result
 
     def _validate(self):
         if any(s._revision != n for s, n in zip(self.scenes, self._sizes, strict=True)):
@@ -436,9 +523,19 @@ class Renderer:
             raise TypeError("Expected a Scene or prepared WorldBatch")
         if self._active is not worlds:
             self._gpu.upload(
-                b"".join(worlds._vertices), worlds._counts, worlds._uv, worlds._maps, worlds._draws
+                b"".join(v._data if isinstance(v, DynamicMesh) else v for v in worlds._vertices),
+                worlds._counts,
+                worlds._uv,
+                worlds._maps,
+                worlds._draws,
             )
             self._active = worlds
+            self._versions = {i: mesh.version for i, mesh in worlds._dynamic.items()}
+        else:
+            for i, mesh in worlds._dynamic.items():
+                if mesh.version != self._versions[i]:
+                    self._gpu.update_mesh(i, mesh._data)
+                    self._versions[i] = mesh.version
         return worlds
 
     def _inputs(self, source, cameras, transforms, *, tensor=False):

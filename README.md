@@ -281,6 +281,33 @@ Motion.from_record(run).apply(rig, 12)
 frame = Renderer(320, 240).render(rig.scene, rig.camera)
 ```
 
+### Deforming surfaces, particles and fracture
+
+Use `collision_rig(run, camera)` and `Motion.from_record(run)` for the
+RoboPhysics replay format. `motion.apply(rig, i)` restores rigid transforms,
+local triangle vertices and particle positions at frame `i`. Instance IDs
+follow the mesh order starting at one. `rig.labels` maps names to IDs.
+A liquid or granular group has one ID. Its particles use instanced spheres
+with the recorded radius. Use `particle_sides=16` for finer silhouettes.
+The rig reserves space for the largest sample, including inlet growth.
+These are individual particles, without a reconstructed water surface.
+
+For live data, add a `robographics.DynamicMesh(vertices, faces)` to a scene
+once, then call `mesh.update(vertices, intact=mask)`. Supply an optional
+boolean per triangle to hide torn faces. Vertex count and face indices
+stay fixed. Each update recomputes face normals and writes the changed
+mesh into the resident GPU buffer, including updated culling bounds.
+Separate dynamic meshes can start with identical geometry and evolve
+independently in prepared worlds.
+
+To show breakable connectors alongside the physical node spheres, create
+`BondSurface(network.points, network.bonds, network.radius * 0.5)` from
+`robographics.motion` using a RoboPhysics `BondedMaterial`. Add its `mesh`
+with a distinct instance ID. Call `surface.update(world.observe())` on
+each step, using the live `material.position` and `material.intact` arrays.
+The connectors are visual. The generic viewer recording contains node
+poses alone and cannot reconstruct broken bonds.
+
 ## Performance
 
 Measured on one NVIDIA RTX A6000 with Vulkan, Linux x86-64, Python 3.12 and a release build. Each row uses 100 timed frames after 10 warm-up frames per mode. The benchmark updates poses, submits both render passes and waits for readback into NumPy. It excludes initialization, physics stepping, window presentation and video encoding.
