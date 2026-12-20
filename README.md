@@ -415,6 +415,47 @@ A single `Camera` broadcasts across worlds. Pass `rgb_only=True` for just the co
 
 Run `python examples/worlds.py --worlds 256` to benchmark a moving ball per stage, including pose upload and RGB readback. Add `--quality studio` for shadows or `--all` for all sensor channels.
 
+### Repeated stations and sparse motion
+
+Use `scene.place(other_scene, transform, id_offset=100)` to copy a station's
+poses and materials while sharing its meshes. Assign distinct ID ranges to
+each copy. Dynamic meshes still share their vertex updates. Repeated
+stations use the destination scene's lighting.
+
+When only a few placements move, `pose_buffer()` keeps an independent pose
+snapshot on the GPU and uploads changed rows between captures. For example,
+with `worlds` and `cameras` from the example above, move the panel in world 0.
+
+```python
+poses = worlds.pose_buffer()
+panel = worlds.placement_indices(world=0, instances=[1])
+moved = poses[panel]
+moved[:, 0, 3] += 0.01
+poses[panel] = moved
+frame = renderer.render_worlds(worlds, cameras, transforms=poses)
+```
+
+Reads return copies. Assign whole 4 × 4 matrices back to mark changes.
+The snapshot overrides live poses until omitted. A renderer switching
+snapshots, reloading geometry or receiving many edits uploads all rows.
+This also works with streamed and CUDA tensor outputs.
+
+[The assembly line benchmark](examples/workcell.py) runs eight independently
+posed worlds, each with nine stations, 8,082 parts and 949,320 triangles.
+One camera faces the central station per world. The first and last frames
+matched across all four channels. Run `python examples/workcell.py --steps 50`.
+On an RTX A6000, 320 × 240 training mode with NumPy readback, after three
+warm-ups, the timings for all eight views were as follows.
+
+| Submission | Median | p95 |
+| --- | ---: | ---: |
+| All poses and direct draws | 6.76 ms | 8.11 ms |
+| All poses and GPU culling | 5.80 ms | 6.08 ms |
+| Sparse pose updates and GPU culling | 3.72 ms | 4.00 ms |
+
+This workload benefits from many off-camera parts and static objects.
+Measure your own layout before choosing culling.
+
 ### Stream large world batches
 
 ```python

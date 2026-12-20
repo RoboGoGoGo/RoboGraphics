@@ -64,6 +64,19 @@ def test_tensor_worlds_and_splits(torch_cuda):
     cam = rg.Camera((0, -1, 0), (0, 0, 0))
     output = r.render_tensor(worlds, cam, transforms=poses)
     compare(output, r.render_worlds(worlds, cam, transforms=poses))
+    resident = worlds.pose_buffer()
+    resident[:] = poses
+    compare(
+        r.render_tensor(worlds, cam, transforms=resident),
+        r.render_worlds(worlds, cam, transforms=resident),
+    )
+    resident[[2, 256]] = rg.pose((0.3, 0, 0))
+    poses[[2, 256]] = rg.pose((0.3, 0, 0))
+    compare(
+        r.render_tensor(worlds, cam, transforms=resident),
+        r.render_worlds(worlds, cam, transforms=poses),
+    )
+    poses[:, 1, 3] = np.linspace(0, 0.5, len(scenes))
     np.testing.assert_array_equal(output.instance[:, 22, 32].cpu().numpy(), np.arange(1, 258))
     np.testing.assert_allclose(
         output.depth[:, 22, 32].cpu().numpy(), 0.8 + poses[:, 1, 3], atol=1e-6

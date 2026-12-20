@@ -52,6 +52,43 @@ def test_automatic_split_and_override():
     np.testing.assert_allclose(views.depth[:, 15, 16], f.depth[:, 15, 16], atol=1e-6)
 
 
+def test_repeated_scene_and_sparse_edits():
+    s = rg.Scene()
+    s.add(rg.box((0.1, 0.1, 0.1)), instance=4)
+    s.add(rg.sphere(0.05), transform=rg.pose((0.2, 0, 0)), instance=5)
+    line = rg.Scene()
+    for j in range(10):
+        line.place(s, rg.pose((j, 0, 0)), id_offset=10 * j)
+    assert line.mesh_count == 2 and line.part_count == 20
+    w = rg.WorldBatch([line, s])
+    poses = w.pose_buffer()
+    indices = w.placement_indices(world=0, instances=[4, 5])
+    np.testing.assert_array_equal(indices, [0, 10])
+    np.testing.assert_array_equal(w.placement_indices(instances=4), [0, 20])
+    camera = rg.Camera((0, -1, 0), (0, 0, 0))
+    r = rg.Renderer(65, 65, culling=True)
+    other = rg.Renderer(65, 65, quality="training")
+
+    def capture(renderer):
+        return renderer.render_worlds(w, camera, transforms=poses).instance[:, 32, 32]
+
+    np.testing.assert_array_equal(capture(r), [4, 4])
+    np.testing.assert_array_equal(capture(other), [4, 4])
+    poses[indices] = [rg.pose((0.4, 0, 0)), rg.pose()]
+    np.testing.assert_array_equal(capture(r), [5, 4])
+    poses[-2] = rg.pose((0.6, 0, 0))
+    np.testing.assert_array_equal(capture(other), [5, 0])
+    np.testing.assert_array_equal(capture(r), [5, 0])
+    np.testing.assert_array_equal(r.render_worlds(w, camera).instance[:, 32, 32], [4, 4])
+    np.testing.assert_array_equal(capture(r), [5, 0])
+    with pytest.raises(ValueError):
+        poses[0] = np.full((4, 4), np.nan)
+    with pytest.raises(ValueError):
+        r.render_worlds(rg.WorldBatch([line]), camera, transforms=poses)
+    with pytest.raises(ValueError):
+        line.place(s, id_offset=-4)
+
+
 def test_bad_world_inputs():
     for source in ([], [rg.Scene()], [None]):
         with pytest.raises(ValueError):

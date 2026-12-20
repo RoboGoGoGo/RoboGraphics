@@ -372,6 +372,32 @@ class Scene:
         self._revision += 1
         return transform
 
+    def place(self, source, transform=None, *, id_offset=0):
+        """Place a snapshot of a scene with shared meshes and independent poses and IDs."""
+        if not isinstance(source, Scene) or source is self or type(id_offset) is not int:
+            raise ValueError("Expected a separate Scene and integer ID offset")
+        t = pose() if transform is None else np.asarray(transform, float)
+        if t.shape != (4, 4) or not np.isfinite(t).all():
+            raise ValueError("Invalid placement transform")
+        if any(
+            not 1 <= p[3] + id_offset <= 16777215
+            for group in source._parts.values()
+            for _, p in group
+        ):
+            raise ValueError("Shifted IDs outside the instance range")
+        groups = []
+        for mesh, parts in source._parts.items():
+            poses = t @ np.asarray([x for x, _ in parts])
+            target = self._parts.setdefault(mesh, [])
+            self._arrays[mesh, len(target)] = poses
+            for x, (_, paint) in zip(poses, parts, strict=True):
+                material = paint.copy()
+                material[3] += id_offset
+                target.append((x, material))
+            groups.append(poses)
+        self._revision += 1
+        return groups
+
     def add_instances(self, mesh, count, material=Material(), *, instance):
         """Return live contiguous pose matrices for a group sharing one material and ID."""
         if not isinstance(mesh, Mesh) or type(count) is not int or count < 1:
@@ -499,14 +525,77 @@ class WorldBatch:
         if any(s._revision != n for s, n in zip(self.scenes, self._sizes, strict=True)):
             raise ValueError("Scene geometry changed. Call prepare_worlds again")
 
+    def placement_indices(self, *, world=None, instances=None):
+        """Flat placement rows in scene order, optionally restricted by world or instance ID."""
+        self._validate()
+        start, stop = 0, len(self._rows)
+        if world is not None:
+            if type(world) is not int or not 0 <= world < len(self):
+                raise ValueError("Unknown world index")
+            start, stop = self._offsets[world : world + 2]
+        if instances is None:
+            return np.arange(start, stop)
+        return start + np.flatnonzero(np.isin(self._rows[start:stop, 19], instances))
+
+    def pose_buffer(self):
+        """Snapshot all poses once. Use buffer[indices] = matrices to move selected parts."""
+        self._validate()
+        return PoseBuffer(self)
+
     def _update(self, transforms):
         self._validate()
         poses = self.transforms() if transforms is None else np.asarray(transforms, dtype="<f4")
         if poses.shape != (len(self._poses), 4, 4):
             raise ValueError("Expected one 4x4 transform per mesh placement")
-        self._rows[:, :16] = poses.transpose(0, 2, 1).reshape(-1, 16)
+        self._rows[:, :16].reshape(-1, 4, 4)[:] = poses.transpose(0, 2, 1)
         if not np.isfinite(self._rows).all():
             raise ValueError("Nonfinite scene")
+
+
+class PoseBuffer:
+    """Editable placement snapshot in GPU layout. Edits replace whole 4x4 matrices."""
+
+    def __init__(self, worlds):
+        self._worlds = worlds
+        self._rows = worlds._rows.copy()
+        self._poses = self._rows[:, :16].reshape(-1, 4, 4).transpose(0, 2, 1)
+        self._poses[:] = worlds.transforms()
+        if not np.isfinite(self._rows).all():
+            raise ValueError("Nonfinite scene")
+        self._dirty = np.zeros(len(self._rows), dtype=bool)
+        self._revision = 0
+        self._flushed = 0
+
+    def __len__(self):
+        return len(self._rows)
+
+    def __getitem__(self, index):
+        return self._poses[index].copy()
+
+    def __setitem__(self, index, value):
+        if isinstance(index, tuple):
+            raise TypeError("Select complete placements with a slice or array")
+        matrices = np.asarray(value, dtype="<f4")
+        if matrices.shape[-2:] != (4, 4) or not np.isfinite(matrices).all():
+            raise ValueError("Expected finite 4x4 transforms")
+        self._poses[index] = matrices
+        self._dirty[index] = True
+        self._revision += 1
+
+    def _sync(self, renderer):
+        # A second renderer might have consumed an earlier edit. Fall back to a
+        # full upload if the device snapshot predates the remaining dirty rows.
+        if renderer._resident == (self, self._revision):
+            return
+        if renderer._resident == (self, self._flushed) and self._dirty.sum() < len(self) / 4:
+            indices = np.flatnonzero(self._dirty)
+            if len(indices):
+                renderer._gpu.write_placements(indices.tolist(), self._rows[indices].tobytes())
+        else:
+            renderer._gpu.write_placements([], self._rows.tobytes())
+        self._dirty.fill(False)
+        self._flushed = self._revision
+        renderer._resident = (self, self._revision)
 
 
 class Renderer:
@@ -547,6 +636,7 @@ class Renderer:
         self.width, self.height = width, height
         self.adapter = self._gpu.adapter
         self._active = None
+        self._resident = None
         self._capture_id = 0
 
     @property
@@ -586,6 +676,7 @@ class Renderer:
         if any(len(mesh._data) != worlds._counts[i][0] * 24 for i, mesh in worlds._dynamic.items()):
             worlds._prepare_meshes()
         if self._active is not worlds or self._active_counts is not worlds._counts:
+            self._resident = None
             self._gpu.upload(
                 b"".join(v._data if isinstance(v, DynamicMesh) else v for v in worlds._vertices),
                 worlds._counts,
@@ -631,7 +722,15 @@ class Renderer:
         if not np.isfinite(uniforms).all():
             raise ValueError("Nonfinite light")
         device_poses = tensor and getattr(transforms, "is_cuda", False)
-        if device_poses:
+        resident = isinstance(transforms, PoseBuffer)
+        if not resident:
+            self._resident = None
+        if resident:
+            worlds._validate()
+            if transforms._worlds is not worlds:
+                raise ValueError("Pose buffer belongs to another WorldBatch")
+            transforms._sync(self)
+        elif device_poses:
             worlds._validate()
             self._cuda.prepare(worlds, transforms)
         else:
@@ -651,7 +750,9 @@ class Renderer:
                     raise ValueError("One world's transforms exceed the CUDA transfer buffer")
             a, b = (start, stop) if len(worlds) > 1 else (0, 1)
             lo, hi = worlds._offsets[a], worlds._offsets[b]
-            if device_poses:
+            if resident:
+                rows = None
+            elif device_poses:
                 self._cuda.upload(lo, hi)
                 rows = b""
             else:

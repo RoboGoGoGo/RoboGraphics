@@ -525,11 +525,46 @@ impl Engine {
         Ok(())
     }
 
+    /// Full initialization or sorted partial updates to resident placement rows.
+    fn write_placements(&self, indices: Vec<u32>, rows: &[u8]) -> PyResult<()> {
+        let model = self
+            .model
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("No scene"))?;
+        let size = model.instances.size();
+        if indices.is_empty() {
+            if rows.len() as u64 != size {
+                return Err(PyValueError::new_err("Invalid placement buffer"));
+            }
+            self.queue.write_buffer(&model.instances, 0, rows);
+            return Ok(());
+        }
+        if rows.len() != indices.len() * 96
+            || indices.windows(2).any(|p| p[0] >= p[1])
+            || (u64::from(indices[indices.len() - 1]) + 1) * 96 > size
+        {
+            return Err(PyValueError::new_err("Invalid placement indices"));
+        }
+        let mut start = 0;
+        for end in 1..=indices.len() {
+            if end == indices.len() || indices[end] != indices[end - 1] + 1 {
+                self.queue.write_buffer(
+                    &model.instances,
+                    96 * u64::from(indices[start]),
+                    &rows[96 * start..96 * end],
+                );
+                start = end;
+            }
+        }
+        Ok(())
+    }
+
+    #[pyo3(signature = (camera, instances, all, first, tensor))]
     fn render<'py>(
         &mut self,
         py: Python<'py>,
         camera: &[u8],
-        instances: &[u8],
+        instances: Option<&[u8]>,
         all: bool,
         first: usize,
         tensor: bool,
@@ -548,9 +583,11 @@ impl Engine {
             .ok_or_else(|| PyValueError::new_err("Upload a scene first"))?;
         let independent = model.draws.len() > 1;
         let end = first.saturating_add(if independent { count } else { 1 });
-        let from_cuda = instances.is_empty() && tensor;
+        let from_cuda = instances.is_some_and(<[u8]>::is_empty) && tensor;
         if end > model.draws.len()
-            || (!from_cuda && instances.len() != model.offsets[end] - model.offsets[first])
+            || (!from_cuda
+                && instances
+                    .is_some_and(|data| data.len() != model.offsets[end] - model.offsets[first]))
         {
             return Err(PyValueError::new_err(
                 "Unexpected camera or instance buffer size",
@@ -572,7 +609,7 @@ impl Engine {
                 )?;
             #[cfg(not(target_os = "linux"))]
             return Err(PyRuntimeError::new_err("CUDA not enabled"));
-        } else {
+        } else if let Some(instances) = instances {
             self.queue
                 .write_buffer(&model.instances, model.offsets[first] as u64, instances);
         }
@@ -651,7 +688,8 @@ impl Engine {
                     pass.set_vertex_buffer(2, s.uv.slice(..));
                 }
                 let mut current = None;
-                for (vertices, instances, material) in &model.draws[world] {
+                let mut groups = model.draws[world].iter().peekable();
+                while let Some((vertices, instances, material)) = groups.next() {
                     if let Some(s) = &model.surfaces {
                         if current != Some(*material) {
                             pass.set_bind_group(1, &s.groups[*material][usize::from(shadow)], &[]);
@@ -661,10 +699,16 @@ impl Engine {
                     if let Some(cull) = model.culling.as_ref().filter(|_| !shadow) {
                         let index = cull.starts[layer] + instances.start
                             - (model.offsets[world] / 96) as u32;
+                        // Indirect commands already carry vertex ranges. Preserve draw order
+                        // while combining adjacent meshes using the same texture bindings.
+                        let mut end = instances.end;
+                        while let Some((_, span, _)) = groups.next_if(|(_, _, m)| m == material) {
+                            end = span.end;
+                        }
                         pass.multi_draw_indirect(
                             &cull.commands,
                             16 * u64::from(index),
-                            instances.end - instances.start,
+                            end - instances.start,
                         );
                     } else {
                         pass.draw(vertices.clone(), instances.clone())
