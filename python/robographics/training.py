@@ -15,7 +15,7 @@ import numpy as np
 
 from .core import Camera, Frame, Material, Renderer
 from .exposure import Shutter
-from .flow import rigid_flow
+from .flow import recorded_surfaces, surface_flow
 from .motion import BondSurface, Motion, collision_rig
 from .sensors import SensorEffects
 from .variation import vary
@@ -131,6 +131,7 @@ def _episode(
         raise ValueError("Unknown mounted camera")
     folder = f"episodes/{index:06d}"
     views = tuple(cameras.values())
+    recorded = rig is None
     if rig is None:
         rig = collision_rig(run, views[0])
         tracking = {
@@ -288,8 +289,9 @@ def _episode(
                 else (np.eye(4), np.eye(4))
                 for ident, name in tracking.items()
             }
+            surfaces = recorded_surfaces(run, motion, i - 1) if recorded else {}
             results = [
-                rigid_flow(a, b, c, d, transforms)
+                surface_flow(a, b, c, d, transforms, surfaces)
                 for a, b, c, d in zip(prev, clean, prev_cal, cal, strict=True)
             ]
             _write(
@@ -298,6 +300,7 @@ def _episode(
                 {
                     "flow_px": np.stack([r[0] for r in results]),
                     "valid": np.stack([r[1] for r in results]),
+                    "particle_estimate": np.stack([r[2] for r in results]),
                 },
             )
         previous = clean, cal

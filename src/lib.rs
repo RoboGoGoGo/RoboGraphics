@@ -1,5 +1,6 @@
 //! Persistent headless renderer. Positions and normals are local to each mesh.
 //! Instances carry rigid transforms, reflectance, surface parameters and object IDs.
+mod correspondence;
 mod cull;
 #[cfg(target_os = "linux")]
 mod interop;
@@ -789,5 +790,6 @@ impl Engine {
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(correspondence::track, m)?)?;
     m.add_class::<Engine>()
 }

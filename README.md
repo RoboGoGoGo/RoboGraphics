@@ -119,7 +119,9 @@ The reader selects successful episodes by default and keeps evaluation
 labels out of policy inputs. Select compatible action names and units
 before batching. Use `success_only=False` to study failures. See the
 [recording guide](docs/training.md) for camera mounts, split groups,
-custom scenes, archive fields and optical flow limitations.
+custom scenes, archive fields and optical flow limitations. The exporter
+tracks moving triangles and marks estimated liquid and grain motion
+separately in each flow file.
 
 ## Render a scene
 

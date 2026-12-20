@@ -81,13 +81,23 @@ of views for fixed cameras or N+1 lists for moving cameras.
 `band_calibration` gives row bounds, time and poses at each rolling
 band's exposure endpoint for moving cameras.
 
-`rigid_flow` unprojects clean axial depth, applies the source-to-target
+`surface_flow` combines three correspondence models. `rigid_flow` unprojects clean axial depth, applies the source-to-target
 rigid motion and projects into the next camera. A positive displacement
 points right or down. Validity requires a visible point of the same
 instance with depth agreement within 2 mm at the nearest pixel.
 Invalid vectors are zero. Use the mask to distinguish them from stationary
-pixels. Particle groups, moving vertices, breakable connectors and
-untracked objects have no rigid correspondence. Flow is omitted for
+pixels.
+
+For a deforming mesh, the tracker locates the source triangle at each
+visible point and follows its barycentric coordinates to the next frame.
+This assumes fixed connectivity and vertex order. Liquid and grain
+surfaces use a distance-weighted interpolation of nearby particle
+displacements. Use `particle_estimate` to distinguish those pixels from
+direct surface correspondences. A moving water boundary can disagree
+with bulk fluid motion. Particle tracks must retain order, with newly
+emitted particles appended at the end. The same destination visibility
+check applies to all models. Breakable connectors and untracked custom
+objects stay invalid. Flow is omitted for
 rolling readout or radial distortion. With motion blur, flow follows
 the geometry at exposure endpoints. Simulated dropouts affect measured
 depth while clean geometry still supplies labels.
