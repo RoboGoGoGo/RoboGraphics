@@ -130,7 +130,8 @@ class Motion:
             raise ValueError("Time outside recorded motion")
         t = seconds * self.hz
         if abs(t - round(t)) < 1e-10:
-            return self.apply(rig, round(t))
+            self.apply(rig, round(t))
+            return self.frames[round(t)]
         i = int(t)
         u = t - i
         poses = {
@@ -148,6 +149,7 @@ class Motion:
                 xyz[key] = a.copy()
                 xyz[key][:n] += u * (b[:n] - a[:n])
         rig.update(poses, xyz)
+        return poses
 
     @classmethod
     def from_record(cls, run):

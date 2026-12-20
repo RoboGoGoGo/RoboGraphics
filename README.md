@@ -1,6 +1,8 @@
 # RoboGraphics
 
-**Render robot experiments in Python with synchronized color, depth, instance IDs and surface normals.** RoboGraphics uses a Rust renderer, wgpu and WGSL shaders. Run without a display, orbit an experiment in a desktop window, or supply your own meshes and rigid transforms.
+**Render robot experiments in Python with synchronized color, depth, instance IDs and surface normals.** RoboGraphics uses a Rust renderer, wgpu and WGSL shaders. Run without a display, orbit an experiment in a desktop window, or supply your own rigid and deforming meshes.
+[Generate robot training data](#generate-robot-training-data) with calibrated views,
+instructions, actions, masks and optical flow from matched RoboPhysics trials.
 
 | [Cabinet door · MP4](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/door.mp4) | [Parallel gripper · MP4](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/gripper.mp4) |
 | --- | --- |
@@ -9,7 +11,7 @@
 
 The cabinet, hardware, gripper and workbench are original procedural models. The [mechanism geometry](python/robographics/models.py), [workbench](python/robographics/workbench.py) and [material shaders](src/render.wgsl) are included. These clips replay [RoboPhysics](https://github.com/RoboGoGoGo/RoboPhysics) poses at half speed with an orbiting camera. The renderer adds the cabinet, hardware and material finishes. The physics model uses a simple panel and a spherical probe. The pull is decorative, so it has no grasp or latch behavior.
 
-[Install](#install) · [Python example](#render-a-scene) · [Import models](#import-models) · [Camera outputs](#camera-outputs) · [Batched cameras](#batched-cameras) · [Independent worlds](#independent-worlds) · [CUDA tensors](#cuda-tensors) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
+[Install](#install) · [Training data](#generate-robot-training-data) · [Visual variation](#lighting-and-visual-variation) · [Camera timing](#camera-timing-and-measurement-errors) · [Python example](#render-a-scene) · [Import models](#import-models) · [Camera outputs](#camera-outputs) · [Batched cameras](#batched-cameras) · [Independent worlds](#independent-worlds) · [CUDA tensors](#cuda-tensors) · [RoboPhysics](#use-robophysics) · [Benchmarks](#performance) · [Development](#development)
 
 ## Install
 
@@ -51,6 +53,45 @@ with np.load("sensors.npz", allow_pickle=False) as frame:
     ball = frame["instance"] == 3
     print("Nearest visible ball surface in metres", frame["depth"][ball].min())
 ```
+
+## Generate robot training data
+
+After [installing RoboGraphics](#install), run these commands in a fresh
+directory. They create the paired physics archive, replay each command,
+then capture a side view and an oblique view. Use new output paths.
+
+```sh
+git clone https://github.com/RoboGoGoGo/RoboPhysics.git
+cd RoboPhysics
+git checkout a173ab1fa8bb69e933cb903ffacc46e39df7bb8d
+python -m pip install -e '.[fast]'
+python -m scripts.record_robot_trials build/trials.zip --variants 3 --seed 42
+python -m robographics.training build/trials.zip build/views.zip --randomize --noise --seed 42
+```
+
+The eight tasks produce **64 episodes, 1,440 transitions and 3,008 images**
+including reset and terminal observations. The paired trials share the
+starting state, lighting, cameras and noise seed. One control channel
+changes. The exporter checks the replayed state, action order, timestamps,
+rewards, success and instance mapping against the source. The images use
+the recorded collision geometry, with visible connectors for the breakable
+strip. Omit `--randomize` to preserve the source side camera. Omit `--noise`
+for clean depth and color.
+
+```python
+from robographics.training import samples
+
+row = next(samples("build/views.zip", task="tripod-pick"))
+print(row["instruction"])
+print(row["observations"]["side_rgb"].shape)  # (3, 96, 128)
+print(row["action"].shape)                    # (1, 4)
+```
+
+The reader selects successful episodes by default and keeps evaluation
+labels out of policy inputs. Select compatible action names and units
+before batching. Use `success_only=False` to study failures. See the
+[recording guide](docs/training.md) for camera mounts, split groups,
+custom scenes, archive fields and optical flow limitations.
 
 ## Render a scene
 
@@ -329,7 +370,7 @@ python examples/device_poses.py
 Install the simulator separately to regenerate motion or supply controls from its viewer.
 
 ```sh
-python -m pip install "git+https://github.com/RoboGoGoGo/RoboPhysics.git@d456cbcab4bb276525d2d55520295fc93eb66a66"
+python -m pip install "git+https://github.com/RoboGoGoGo/RoboPhysics.git@a173ab1fa8bb69e933cb903ffacc46e39df7bb8d"
 python -m robographics door --simulate --frame 16 --output fresh.npz
 ```
 
