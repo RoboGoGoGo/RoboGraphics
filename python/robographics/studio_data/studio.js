@@ -198,6 +198,7 @@ $("prev").onclick=()=>{play(false);step(state.frame-1);};
 $("next").onclick=()=>{play(false);step(state.frame+1);};
 $("scrub").oninput=e=>{play(false);step(+e.target.value);};
 $("search").oninput=list;
+$("sensor").onchange=e=>{state.sensor=e.target.value;refresh();};
 $("size").onchange=e=>{state.size=e.target.value;refresh();};
 $("expand").onclick=()=>document.body.classList.toggle("focus");
 $("help").onclick=()=>$("shortcuts").showModal();

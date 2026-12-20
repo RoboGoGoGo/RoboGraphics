@@ -17,7 +17,7 @@ from .core import Camera, Frame, Material, Renderer
 from .exposure import Shutter
 from .flow import recorded_surfaces, surface_flow
 from .motion import BondSurface, Motion, collision_rig
-from .sensors import SensorEffects
+from .sensors import SensorEffects, sensor_profile
 from .variation import vary
 
 _GLOBAL = Shutter()
@@ -373,7 +373,7 @@ def export_pairs(
 
     with ZipFile(source) as src, dataset(output) as append:
         manifest = json.loads(src.read("manifest.json"))
-        if manifest["format"] != "robophysics.paired-trials/2":
+        if manifest.get("format") != "robophysics.paired-trials/2":
             raise ValueError("Expected a RoboPhysics paired-trials/2 archive")
         sizes = {}
         pairs = {}
@@ -515,7 +515,9 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--randomize", action="store_true")
-    parser.add_argument("--noise", action="store_true")
+    sensor = parser.add_mutually_exclusive_group()
+    sensor.add_argument("--noise", action="store_true")
+    sensor.add_argument("--profile", help="freiburg1-room or sensor profile JSON")
     parser.add_argument("--quality", choices=("training", "studio"), default="studio")
     parser.add_argument(
         "--photo", choices=("CPU", "CUDA", "OPTIX"), help="Path-trace RGB for every sample (slow)"
@@ -535,12 +537,16 @@ def main():
         if args.noise
         else SensorEffects()
     )
+    shutter = Shutter()
+    if args.profile:
+        effects, shutter = sensor_profile(args.profile)
     n, total = export_pairs(
         args.source,
         args.output,
         seed=args.seed,
         randomize=args.randomize,
         effects=effects,
+        shutter=shutter,
         quality=args.quality,
         photo={"device": args.photo, "environment": args.environment} if args.photo else None,
     )

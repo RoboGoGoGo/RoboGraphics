@@ -17,6 +17,7 @@ studio = ["pillow>=10", "imageio-ffmpeg>=0.5"]
 assets = ["trimesh>=5.0", "pillow>=10"]
 viewer = ["pygame-ce>=2.5"]
 media = ["pillow>=10", "imageio-ffmpeg>=0.5"]
+calibration = ["pillow>=10", "scipy>=1.10"]
 test = ["pytest>=8"]
 
 [project.urls]

@@ -17,10 +17,11 @@ from zipfile import ZipFile
 
 import numpy as np
 
-from .core import Camera, Light, Renderer
+from .core import Camera, Frame, Light, Renderer
 from .demo import demo
 from .motion import Motion, Rig, collision_rig
 from .photography import GLASS, executable, photograph
+from .sensors import sensor_profile
 from .viewer import orbit
 
 SCENES = {
@@ -90,6 +91,7 @@ def _image(rgb, ext):
 
 class Studio:
     def __init__(self, archive=None, models=(), *, environment=None, device="CPU"):
+        self.measured = sensor_profile("freiburg1-room")
         self.environment = environment
         self.device = device
         self.titles = dict(SCENES)
@@ -145,7 +147,7 @@ class Studio:
     def _renderer(self, size):
         return Renderer(*SIZES[size], shadow_size=1024)
 
-    def render(self, p):
+    def render(self, p, photo=None):
         key = p.get("scene", "workbench")
         rig, motion, light = self.load(key)
         size = p.get("size", "standard")
@@ -172,8 +174,29 @@ class Studio:
             color=(1.0 + 0.35 * warm, 0.93, 0.84 - 0.42 * warm),
             softness=_number(p, "soft", light.softness, 0, 5),
         )
-        motion.apply(rig, i)
-        frame = renderer.render(rig.scene, cam)
+        if p.get("sensor", "ideal") == "freiburg1-room":
+            effects, shutter = self.measured
+            batch = shutter.render(
+                renderer,
+                rig.scene,
+                [cam],
+                i / motion.hz,
+                lambda t: motion.sample(rig, t),
+                photo=photo,
+            )
+            frame = effects.apply(
+                Frame(*(a[0] for a in batch)), cam.calibration(*SIZES[size]), seed=i
+            )
+        elif p.get("sensor", "ideal") == "ideal":
+            motion.apply(rig, i)
+            frame = renderer.render(rig.scene, cam)
+            if photo is not None:
+                rgb = photograph(
+                    rig.scene, cam, width=renderer.width, height=renderer.height, **photo
+                )
+                frame = frame._replace(rgb=rgb[0])
+        else:
+            raise ValueError("Unknown sensor preset")
         return frame, cam
 
     def request(self, path, p):
@@ -203,21 +226,20 @@ class Studio:
             return self.clip(p, motion)
         if path == "/thumb":
             p = {"scene": key, "size": "thumb", "frame": len(motion.frames) // 3}
-        frame, cam = self.render(p)
-        h, w = frame.depth.shape
         if path == "/photo":
             ident = _number(p, "glass", 0, 0, 2**24 - 1, True)
-            rgb = photograph(
-                rig.scene,
-                cam,
-                width=w,
-                height=h,
-                samples=_number(p, "samples", 16, 1, 64, True),
-                environment=self.environment,
-                device=self.device,
-                materials={ident: GLASS} if ident else None,
+            frame, _ = self.render(
+                p,
+                photo={
+                    "samples": _number(p, "samples", 16, 1, 64, True),
+                    "environment": self.environment,
+                    "device": self.device,
+                    "materials": {ident: GLASS} if ident else None,
+                },
             )
-            return _image(rgb[0], "PNG"), "image/png", "photo.png"
+            return _image(frame.rgb, "PNG"), "image/png", "photo.png"
+        frame, cam = self.render(p)
+        h, w = frame.depth.shape
         if path == "/inspect":
             x = _number(p, "x", -1, 0, w - 1, True)
             y = _number(p, "y", -1, 0, h - 1, True)

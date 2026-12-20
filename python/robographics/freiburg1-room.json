@@ -1,0 +1,68 @@
+{
+  "format": "robographics.sensor/1",
+  "fit_frames": 76,
+  "held_out_frames": 38,
+  "resolution": [
+    640,
+    480
+  ],
+  "K": [
+    [
+      517.3,
+      0.0,
+      318.6
+    ],
+    [
+      0.0,
+      516.5,
+      255.3
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "effects": {
+    "inverse_k1": 0.0,
+    "rgb_sigma": 1.4333180656639861,
+    "depth_sigma_m": 0.0007597229045264399,
+    "dropout": 0.0,
+    "depth_sigma_per_m2": 0.0009198440487438985,
+    "depth_step_m": 0.0,
+    "edge_dropout": 0.0,
+    "vignette": 0.0,
+    "shot_noise": 0.0,
+    "blur_sigma_px": 1.426206376740776
+  },
+  "shutter": {
+    "exposure_s": 0.01013704509987932,
+    "samples": 5,
+    "readout_s": 0.0,
+    "bands": 1
+  },
+  "edge_intercept_px2": 2.0340646290560525,
+  "metrics": {
+    "rgb_sigma_byte": {
+      "fit_bins": 12,
+      "held_out_bins": 12,
+      "held_out_mae": 0.1892833433314598,
+      "constant_mae": 0.1892833433314598
+    },
+    "depth_sigma_m": {
+      "fit_bins": 9,
+      "held_out_bins": 7,
+      "held_out_mae": 0.000248321742239429,
+      "constant_mae": 0.003917181833710203
+    },
+    "edge_variance_px2": {
+      "fit_bins": 11,
+      "held_out_bins": 11,
+      "held_out_mae": 0.3222142923384776,
+      "constant_mae": 1.134671452229692
+    }
+  },
+  "recording": "rgbd_dataset_freiburg1_room",
+  "stride": 12,
+  "units_per_metre": 5000
+}

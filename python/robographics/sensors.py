@@ -1,10 +1,13 @@
 """Bridge metric camera calibration to RGB-D rendering and optional sensor effects."""
 
+import json
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
 from .core import Camera, Frame, pose
+from .exposure import Shutter
 
 
 def calibrated_camera(calibration):
@@ -38,7 +41,7 @@ def calibrated_camera(calibration):
 
 @dataclass(frozen=True)
 class SensorEffects:
-    """Synthetic stress tests. Pixel remapping uses ideal_xy = observed_xy * (1+k*r²)."""
+    """RGB-D perturbations. Pixel remapping uses ideal_xy = observed_xy * (1+k*r²)."""
 
     inverse_k1: float = 0.0
     rgb_sigma: float = 0.0
@@ -49,10 +52,12 @@ class SensorEffects:
     edge_dropout: float = 0.0
     vignette: float = 0.0
     shot_noise: float = 0.0
+    blur_sigma_px: float = 0.0
 
     def __post_init__(self):
         if (
             any(type(v) not in (float, int) or not np.isfinite(v) for v in vars(self).values())
+            or not 0 <= self.blur_sigma_px <= 20
             or not 0 <= self.dropout <= 1
             or not 0 <= self.edge_dropout <= 1
             or min(
@@ -90,8 +95,20 @@ class SensorEffects:
                 a[bad] = 0
             rgb, depth, ids, normal = arrays
         rng = np.random.default_rng(seed)
-        if self.rgb_sigma or self.shot_noise or self.vignette:
-            signal = rgb.astype(float)
+        if self.rgb_sigma or self.shot_noise or self.vignette or self.blur_sigma_px:
+            signal = rgb.astype(np.float32)
+            if self.blur_sigma_px:
+                radius = int(np.ceil(3 * self.blur_sigma_px))
+                weights = np.exp(-0.5 * (np.arange(-radius, radius + 1) / self.blur_sigma_px) ** 2)
+                weights = (weights / weights.sum()).astype(np.float32)
+                for axis in (0, 1):
+                    padding = [(0, 0)] * 3
+                    padding[axis] = (radius, radius)
+                    source = np.pad(signal, padding, mode="edge").swapaxes(0, axis)
+                    dest = signal.swapaxes(0, axis)
+                    dest.fill(0)
+                    for j, k in enumerate(weights):
+                        dest += k * source[j : j + len(dest)]
             if self.vignette:
                 signal /= (1 + self.vignette * r2[:, :, None]) ** 2
             sigma = np.sqrt(self.rgb_sigma**2 + self.shot_noise**2 * signal)
@@ -126,6 +143,17 @@ class SensorEffects:
             )
             depth = np.where(valid, measured, 0).astype(depth.dtype)
         return Frame(rgb, depth, ids, normal)
+
+
+def sensor_profile(name):
+    """Load effects and shutter settings. Camera placement and intrinsics stay with the scene."""
+    path = (
+        Path(__file__).with_name("freiburg1-room.json") if name == "freiburg1-room" else Path(name)
+    )
+    data = json.loads(path.read_text())
+    if data.get("format") != "robographics.sensor/1":
+        raise ValueError("Expected a robographics.sensor/1 profile")
+    return SensorEffects(**data["effects"]), Shutter(**data["shutter"])
 
 
 class SensorRenderer:

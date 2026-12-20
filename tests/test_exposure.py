@@ -3,7 +3,25 @@ import pytest
 import robographics as rg
 from robographics.exposure import Shutter
 from robographics.motion import Motion, Rig
-from robographics.sensors import SensorEffects
+from robographics.sensors import SensorEffects, sensor_profile
+
+
+def test_recorded_profile():
+    effects, shutter = sensor_profile("freiburg1-room")
+    assert 0.009 < shutter.exposure_s < 0.012
+    rgb = np.zeros((100, 200, 3), dtype=np.uint8)
+    rgb[:, 100:] = 180
+    source = rg.Frame(
+        rgb, np.full((100, 200), 2, np.float32), np.ones((100, 200), int), np.zeros_like(rgb)
+    )
+    cal = rg.Camera((0, -1, 0), (0, 0, 0)).calibration(200, 100)
+    sample = effects.apply(source, cal, seed=0)
+    assert sample.rgb[:, 99].mean() > 40
+    assert sample.rgb[:, 110:].std() == pytest.approx(effects.rgb_sigma, abs=0.1)
+    assert sample.depth.std() == pytest.approx(
+        effects.depth_sigma_m + 4 * effects.depth_sigma_per_m2, rel=0.05
+    )
+    assert not source.rgb[:, 99].any()
 
 
 def test_interpolate():

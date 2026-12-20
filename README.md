@@ -317,6 +317,47 @@ independent `dropout`. The depth standard deviation increases by
 Missing measurements use zero. These synthetic perturbations need calibration
 against the intended camera before drawing conclusions about real sensors.
 
+### Measure noise and motion blur from recordings
+
+In Studio, choose **Output → Sensor → Freiburg RGB-D**. The selection applies to
+playback, inspection and exports. In training use `--profile freiburg1-room`
+or `--profile path/to/profile.json` in place of `--noise`. In Python,
+`effects, shutter = robographics.sensors.sensor_profile("freiburg1-room")`.
+The scene keeps its own calibration. The profile applies pixel-space effects
+at the output resolution and uses five exposure samples.
+
+The [example profile](python/robographics/freiburg1-room.json) uses every
+12th frame of the TUM RGB-D Freiburg 1 room recording, 640 × 480. We fit
+the first 76 sampled frames and evaluated the final 38. The estimator
+removes a plane from each low-contrast 7 × 7 patch. It uses the lower
+quartile of RGB residuals and median depth residuals within each bin.
+For isolated edges, registered depth and camera poses estimate velocity
+across the edge. The fit separates a static Gaussian spread from motion
+variance. The resulting 10.14 ms interval matches the variance with five
+discrete samples. The recording does not establish the physical shutter time.
+
+| Held-out mean absolute error across bins | Constant from fitting frames | Profile |
+| --- | ---: | ---: |
+| Depth residual standard deviation | 3.92 mm | 0.25 mm |
+| Edge spread variance | 1.135 px² | 0.322 px² |
+| RGB residual standard deviation | 0.19 byte levels | 0.19 byte levels |
+
+These errors compare fitted statistics to recording statistics. Scene texture,
+depth registration, camera processing and lighting all affect the estimates.
+The profile uses constant RGB noise and leaves rolling readout, distortion and
+dropout disabled. Transfer to a different camera or policy needs separate
+evaluation.
+
+Install the `calibration` extra to fit a local TUM-format recording. Use
+`rgb.txt` and `depth.txt` timestamp lists with registered images and
+`groundtruth.txt` with camera-to-world poses in metres and xyzw quaternions.
+Replace the example intrinsics and depth scale for another sensor.
+
+```sh
+python examples/calibrate_rgbd.py /path/to/rgbd_dataset_freiburg1_room profile.json \
+  --intrinsics 517.3 516.5 318.6 255.3 --units-per-metre 5000
+```
+
 ## Batched cameras
 
 [![Four synchronized views of a gripper closing on a ball at an assembly bench](docs/workbench.webp)](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/workbench.mp4)
@@ -585,7 +626,7 @@ maturin build --release --locked
 
 ### Current limits
 
-Each renderer has a fixed resolution. Independent worlds use one camera each per call. CUDA tensor output requires Linux, PyTorch and matching Vulkan and NVIDIA devices. Imported assets use static triangle meshes. Animated geometry can be supplied through dynamic meshes and motion recordings. Skinning, imported animation tracks and native CAD solids are unsupported. Studio renders on the host. Tangent-space normal maps and refractive surfaces require the optional photo backend. Camera images are synthetic. Lens distortion, sensor noise and calibration accuracy against hardware are unverified.
+Each renderer has a fixed resolution. Independent worlds use one camera each per call. CUDA tensor output requires Linux, PyTorch and matching Vulkan and NVIDIA devices. Imported assets use static triangle meshes. Animated geometry can be supplied through dynamic meshes and motion recordings. Skinning, imported animation tracks and native CAD solids are unsupported. Studio renders on the host. Tangent-space normal maps and refractive surfaces require the optional photo backend. The supplied sensor profile is fitted to a single indoor recording. Live sensor accuracy remains unverified.
 
 ## Licensing of original work
 

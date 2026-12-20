@@ -18,6 +18,13 @@ def test_interactive_frame():
         assert pick["instance"] == 3
         assert pick["depth"] == a["depth_m"][y, x]
         assert pick["rgb"] == a["rgb"][y, x].tolist()
+        measured = s.request("/npz", {**p, "sensor": "freiburg1-room"})[0]
+        with np.load(BytesIO(measured)) as b:
+            np.testing.assert_array_equal(a["instance"], b["instance"])
+            assert np.any(b["rgb"] != a["rgb"])
+            assert np.any(b["depth_m"] != a["depth_m"])
+    with pytest.raises(ValueError):
+        s.request("/preview", {**p, "sensor": "file.json"})
     with pytest.raises(ValueError):
         s.request("/preview", {**p, "power": "nan"})
     with pytest.raises(ValueError):
