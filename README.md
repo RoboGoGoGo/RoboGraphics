@@ -30,6 +30,18 @@ four synchronized views. Rendering Lab compares materials, lighting and sensor s
 Data Generator saves training ZIPs and opens the recorded observations alongside the actions.
 Performance measures capture times on your local GPU.
 
+With the sibling RoboPhysics recording library, open **Physics** and search
+by experiment or category. The 137 laboratory recordings have matched
+**RoboAssets** and **Collision meshes** views. Change **Geometry** at a
+paused frame to inspect the effect of a housing, jaw or fixture on visibility.
+
+| [Cooperative lift](http://127.0.0.1:8768/#gallery/team_lift) | [Water relay](http://127.0.0.1:8768/#gallery/physics-relay) | [Motor startup](http://127.0.0.1:8768/#gallery/physics-motor) |
+| --- | --- | --- |
+| ![Pads lifting a wooden crate](docs/lab/team_lift.png) | ![Wave between sliders in an acrylic tank](docs/lab/relay.png) | ![Copper winding, rotor and shaft supports](docs/lab/motor.png) |
+
+These are Cycles renders of the recorded motion. The [geometry guide](docs/studio.md#laboratory-geometry)
+compares the native camera channels and explains the limits of the labels.
+
 [**Watch two dogs push one crate**](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/team_push.mp4) or [switch between the paired trials in Studio](http://127.0.0.1:8768/#gallery/team_push). Two walking dogs kept yaw under 1°. Leaving the right dog standing turned the same crate 28.6°.
 
 [Cooperative lift](http://127.0.0.1:8768/#gallery/team_lift) shows the forces on two pads sharing a crate. [Watch the lift](https://raw.githubusercontent.com/RoboGoGoGo/RoboGraphics/main/docs/team_lift.mp4) or [export a comparison](http://127.0.0.1:8768/#data/team_lift) with one pad left open.
@@ -579,7 +591,7 @@ for step in range(len(motion.frames)):
     print(step / motion.hz, frame.instance.max())
 ```
 
-The detailed models bind to names in the two stock tasks. For other tasks, start with the actual collision surfaces. Each pose in the recording moves its associated mesh.
+The command-line demo binds the two stock models by name. Studio also recognizes the shared laboratory recordings. For a custom task, start with the recorded collision surfaces. Each pose moves its associated mesh.
 
 ```python
 from robophysics.viewer import record

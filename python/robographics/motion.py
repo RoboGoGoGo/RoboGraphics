@@ -124,6 +124,8 @@ class Motion:
 
     def apply(self, rig, index):
         rig.update(self.frames[index], None if self.vertices is None else self.vertices[index])
+        if hasattr(rig, "sample_hardware"):
+            rig.sample_hardware(index, 0)
 
     def sample(self, rig, seconds):
         """Interpolate between two recorded states, including moving triangle vertices."""
@@ -150,6 +152,8 @@ class Motion:
                 xyz[key] = a.copy()
                 xyz[key][:n] += u * (b[:n] - a[:n])
         rig.update(poses, xyz)
+        if hasattr(rig, "sample_hardware"):
+            rig.sample_hardware(i, u)
         return poses
 
     @classmethod
@@ -176,13 +180,25 @@ class Motion:
 def collision_rig(run, camera, light=None, *, particle_sides=10, smooth_water=True):
     """Visualize generic RoboPhysics tasks using the recorded collision surfaces."""
     rig = Rig(camera, light or Light())
+    _add_recorded(rig, run, particle_sides=particle_sides, smooth_water=smooth_water)
+    return rig
+
+
+def _add_recorded(rig, run, *, particle_sides=10, smooth_water=True, dynamic_only=False):
+    """Reuse recorded surfaces and the same one-based identifiers in either view."""
     colors = [(47, 162, 163), (221, 135, 54), (94, 124, 178), (165, 170, 183)]
     for i, m in enumerate(run["mesh"]):
         p = np.asarray(m["xyz"]).reshape(-1, 3)
         name = run["aliases"].get(m["name"], m["name"])
         rig.labels[name] = i + 1
+        if dynamic_only and str(i) not in run["frames"][0].get("vertices", {}):
+            continue
         color = tuple(bytes.fromhex(m["color"][1:])) if "color" in m else colors[i % len(colors)]
         material = Material(color, 0.17 if name == "Water" else 0.52)
+        if dynamic_only and name == "Fabric":
+            material = Material(color, 0.82, finish="fabric")
+        if dynamic_only and name == "Water":
+            material = Material((47, 139, 171), 0.16, 0.17)
         f = np.asarray(m["faces"]).reshape(-1, 3)
         key = str(i)
         if m.get("radius", 0) > 0 and not len(f):
@@ -218,4 +234,3 @@ def collision_rig(run, camera, light=None, *, particle_sides=10, smooth_water=Tr
         )
     if rig._particles or rig._surfaces:
         Motion.from_record({**run, "frames": run["frames"][:1]}).apply(rig, 0)
-    return rig

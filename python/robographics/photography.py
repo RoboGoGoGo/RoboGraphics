@@ -77,6 +77,11 @@ def _snapshot(folder, scene, optics):
             ident = paint[3]
             seen.add(ident)
             default = WATER if isinstance(mesh, LiquidSurface) else OpticalMaterial()
+            if hasattr(mesh, "optics"):
+                default = mesh.optics
+                # Cycles models transmission explicitly instead of the raster coverage mask.
+                paint = paint.copy()
+                paint[6] = int(paint[6])
             spec = asdict(optics.get(ident, default))
             if spec["normal_map"]:
                 if mesh._surface is None:

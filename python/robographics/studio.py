@@ -19,6 +19,7 @@ from zipfile import ZipFile
 
 import numpy as np
 
+from . import laboratory
 from .core import Camera, Light, Renderer
 from .gallery import FEATURES, bindings, featured, recording
 from .motion import Motion, Rig, collision_rig
@@ -28,6 +29,7 @@ from .studio_capture import Capture, appearance, benchmark, cameras, flow_color
 from .studio_capture import number as _number
 from .studio_datasets import Library, physics_profile, read
 
+LAB_DEMOS = {"beam", "cascade", "team_lift", "gripper", "door"}
 SCENES = {
     **FEATURES,
     "workbench": (
@@ -135,14 +137,19 @@ class Studio:
                     if name.endswith(".html"):
                         key = "physics-" + Path(name).stem
                         self.entries[key] = name
+                        scene = Path(name).stem
+                        entry = laboratory.catalog().get(scene, {})
                         self.titles[key] = (
-                            Path(name).stem.replace("_", " ").capitalize(),
+                            entry.get("title", scene.replace("_", " ").capitalize()),
                             "RoboPhysics replay",
                         )
 
-    def _load(self, key):
+    def _load(self, key, geometry="detailed"):
+        if geometry not in ("detailed", "collision"):
+            raise ValueError("Unknown geometry")
+        fitted = False
         data = None
-        if key in ("beam", "cascade"):
+        if key in LAB_DEMOS:
             data = recording(key)
         elif key in SCENES:
             rig, motion, data = featured(key)
@@ -161,11 +168,20 @@ class Studio:
             self.titles[key] = (self.titles[key][0], data["instruction"])
         else:
             raise ValueError("Unknown scene")
-        if key in self.entries or key in ("beam", "cascade"):
+        if key in self.entries or key in LAB_DEMOS:
             motion = Motion.from_record(data)
-            rig = collision_rig(data, *_fit(_replay_bounds(data, motion)))
+            bounds = _replay_bounds(data, motion)
+            fitted = laboratory.compatible(data)
+            if fitted:
+                rig = laboratory.build(data, bounds, detailed=geometry == "detailed")
+                motion.apply(rig, 0)
+            else:
+                rig = collision_rig(data, *_fit(bounds))
+        rig.fitted = fitted
         rig.recording = data
         rig.tracking = bindings(rig, motion)
+        for ident in getattr(rig, "untracked", ()):
+            rig.tracking.pop(ident, None)
         return rig, motion, rig.scene.light
 
     def _renderer(self, size):
@@ -228,15 +244,22 @@ class Studio:
         if path == "/catalog":
             return {
                 "items": [[k, v[0]] for k, v in self.titles.items()],
+                "groups": {
+                    k: laboratory.catalog()
+                    .get(k.removeprefix("physics-"), {})
+                    .get("category", "Other")
+                    for k in self.entries
+                },
                 "photo": bool(executable()),
                 "adapter": self.renderer("standard").adapter,
             }
-        rig, motion, _ = self.load(key)
+        rig, motion, _ = self.load(key, p.get("geometry", "detailed"))
         if path == "/scene":
             run = rig.recording
             views, mounts = cameras(key, rig, motion)
             x, y, z = np.subtract(rig.camera.eye, rig.camera.target)
             return {
+                "fitted": rig.fitted,
                 "azimuth": np.degrees(np.arctan2(y, x)),
                 "elevation": np.degrees(np.arctan2(z, np.hypot(x, y))),
                 "name": self.titles[key][0],
@@ -276,7 +299,12 @@ class Studio:
         if path == "/clip":
             return self.clip(p, motion)
         if path == "/thumb":
-            p = {"scene": key, "size": "thumb", "frame": len(motion.frames) // 2}
+            step = len(motion.frames) // 2
+            if rig.fitted:
+                step = min(
+                    laboratory.catalog()[rig.recording["example"]]["step"], len(motion.frames) - 1
+                )
+            p = {**p, "scene": key, "size": "thumb", "frame": step}
         if path == "/photo":
             ident = _number(p, "glass", 0, 0, 2**24 - 1, True)
             frame, _ = self.render(

@@ -316,6 +316,21 @@ h2 > svg {
   background: #101215;
   border-bottom: 1px solid #343a40;
 }
+#geometryControl {
+  padding: 0 19px 12px;
+}
+.scene.replay {
+  gap: 9px;
+  padding: 5px;
+  font-size: 12px;
+}
+.scene.replay img {
+  width: 69px;
+  aspect-ratio: 1.6;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 4px;
+}
 .scene strong {
   display: flex;
   align-items: center;

@@ -25,3 +25,13 @@ to third-party assets, datasets or model weights.
 
 Previously granted licenses remain valid for copies distributed under them.
 This policy does not revoke rights granted by earlier releases.
+
+## Laboratory models
+
+The link-local meshes in `python/robographics/data/laboratory.zip` and views
+in `docs/lab` adapt the [RoboAssets laboratory models](https://github.com/RoboGoGoGo/RoboAssets/tree/0ceec1d08b4c622f3e4bfb0c968c4399449a1123)
+and [RoboPhysics recordings](https://github.com/RoboGoGoGo/RoboPhysics/tree/a5ff3f8f4cd528796f53565d9adabf764dd9a985)
+by RoboGoGoGo contributors, under [CC BY 4.0](LICENSE-CONTENT). RoboGraphics
+compiles rigid surfaces by link and material and renders them with a fitted
+camera, lighting and optical table. The [build instructions](docs/studio.md#laboratory-geometry)
+describe the inputs and transformations.

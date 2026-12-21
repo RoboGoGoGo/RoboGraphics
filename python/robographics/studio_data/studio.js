@@ -34,6 +34,7 @@ function icon(key) {
 all("[data-icon]").forEach((el) => el.insertAdjacentHTML("afterbegin", icon(el.dataset.icon)));
 let meta,
   items,
+  groups,
   playing = false,
   repeat = true,
   rendering = false,
@@ -57,6 +58,7 @@ const defaults = {
 const state = {
   ...defaults,
   scene: "warehouse",
+  geometry: "detailed",
   channel: "rgb",
   frame: 0,
   size: "standard",
@@ -200,10 +202,10 @@ function list() {
   let prev = "",
     n = 0;
   for (const [key, title] of items) {
-    if (!(key + " " + title).toLowerCase().includes(q)) continue;
+    if (![key, title, groups[key]].join(" ").toLowerCase().includes(q)) continue;
     const stock = !key.startsWith("physics-");
     if (!q && stock !== (library === "featured")) continue;
-    const group = stock ? "Featured" : "RoboPhysics";
+    const group = stock ? "Featured" : groups[key];
     if (prev !== group) {
       const g = document.createElement("div");
       g.className = "group";
@@ -212,15 +214,13 @@ function list() {
       prev = group;
     }
     const btn = document.createElement("button");
-    btn.className = "scene" + (stock ? " feature" : "");
+    btn.className = stock ? "scene feature" : "scene replay";
     btn.dataset.scene = key;
-    if (stock) {
-      const img = new Image();
-      img.alt = "";
-      img.loading = "lazy";
-      img.src = "/thumb?scene=" + encodeURIComponent(key);
-      btn.append(img);
-    }
+    const img = new Image();
+    img.alt = "";
+    img.loading = "lazy";
+    img.src = "/thumb?scene=" + encodeURIComponent(key);
+    btn.append(img);
     const label = document.createElement(stock ? "strong" : "span");
     label.textContent = title;
     btn.append(label);
@@ -266,6 +266,7 @@ async function choose(key, matched = false) {
   state.scene = key;
   if (!matched) {
     state.frame = 0;
+    state.geometry = "detailed";
     state.shot = "overview";
   }
   $("view").hidden = true;
@@ -277,9 +278,11 @@ async function choose(key, matched = false) {
   $("loading").textContent = "Preparing view…";
   highlight("[data-scene]", "scene", key);
   try {
-    const data = await (await get("scene?scene=" + encodeURIComponent(key))).json();
+    const data = await (await get("scene?" + new URLSearchParams({scene: key, geometry: state.geometry}))).json();
     if (current !== seq) return;
     meta = data;
+    $("geometryControl").hidden = !meta.fitted;
+    $("geometry").value = state.geometry;
     sceneInfo();
     $("name").textContent = meta.name;
     $("summary").textContent = meta.source?.grip_n
@@ -818,6 +821,12 @@ function setupPanels(catalog) {
     const alternate = {weak: "warehouse", warehouse: "weak", team_push: "solo_push", solo_push: "team_push"};
     choose(alternate[state.scene], true);
   };
+  $("geometry").onchange = (e) => {
+    state.geometry = e.target.value;
+    state.part = 0;
+    state.finish = "original";
+    choose(state.scene, true);
+  };
   $("shot").onchange = (e) => changeShot(e.target.value);
   $("grid").onclick = () => setGrid(state.grid !== "1");
   const shortLabels = {
@@ -1213,7 +1222,10 @@ $("replay").onclick = () => {
     const catalog = await (await get("catalog")).json();
     setupPanels(catalog);
     $("photoOptions").hidden = !catalog.photo;
-    items = catalog.items;
+    groups = catalog.groups;
+    items = catalog.items.sort(([a], [b]) =>
+      (groups[a] || "").localeCompare(groups[b] || "")
+    );
     $("adapter").textContent = catalog.adapter.replace(" (Vulkan)", "");
     const navigate = async () => {
       const [tab, key, zip] = location.hash.slice(1).split("/").map(decodeURIComponent);

@@ -131,6 +131,26 @@ def lighting(scene, config):
     obj = bpy.data.objects.new("Key", sun)
     scene.collection.objects.link(obj)
     obj.rotation_euler = Vector(light["direction"]).to_track_quat("Z", "Y").to_euler()
+    # Match the raster fill with a broad source opposite the key, scaled to
+    # the shadow volume so a small rig and a large cell get equal irradiance.
+    if max(light["fill"]) > 0:
+        radius = light["radius"]
+        x, y, z = Vector(light["direction"]).normalized()
+        target = Vector(light["target"])
+        for direction, power, width in [
+            ((-x, -y, 0.75), 42, 0.65),
+            ((x, y, z), 68, 1.35),
+        ]:
+            lamp = bpy.data.lights.new("Softbox", "AREA")
+            lamp.shape = "RECTANGLE"
+            lamp.size = width * radius
+            lamp.size_y = 1.4 * radius
+            lamp.energy = power * radius**2 * max(light["fill"]) / 0.29
+            lamp.color = [v / max(light["fill"]) for v in light["fill"]]
+            box = bpy.data.objects.new("Softbox", lamp)
+            scene.collection.objects.link(box)
+            box.location = target + Vector(direction).normalized() * (1.8 * radius)
+            box.rotation_euler = (target - box.location).to_track_quat("-Z", "Y").to_euler()
     world = bpy.data.worlds.new("HDR")
     scene.world = world
     world.use_nodes = True

@@ -23,6 +23,40 @@ All fourteen demonstrations ship with the package. **Physics** lists additional 
 
 The gallery plays captured motion. Props such as racks, kitchen appliances and the cabinet pull add visual context. They have no collision or control behavior in these recordings. The twin cells cannot exchange objects or affect each other.
 
+## Laboratory geometry
+
+[Open the parallel gripper](http://127.0.0.1:8768/#gallery/gripper) and advance to the final frame. Switch **Geometry** between **Collision meshes** and **RoboAssets**. The jaws and ball keep the same poses. Their visible outlines change with the surfaces attached to those poses. Use **RGB**, **Depth**, **Instances**, **Normals** or **Flow** on either view. The geometry selection also applies to exports.
+
+| Collision geometry | Fitted hardware | Cycles |
+| --- | --- | --- |
+| ![Collision view](lab/gripper-collision-rgb.png) | ![Native color](lab/gripper-detailed-rgb.png) | ![Path-traced color](lab/gripper.png) |
+| **Axial depth** | **Instance IDs** | **World normals** |
+| ![Depth](lab/gripper-detailed-depth.png) | ![Instances](lab/gripper-detailed-instance.png) | ![Normals](lab/gripper-detailed-normal.png) |
+
+The bottom row comes from the middle camera image's raster pass. A transparent panel uses a coverage mask shared by all raster channels. Cycles traces light through the acrylic and water. Its RGB values can therefore show objects behind the surface that receives a label.
+
+**Physics** groups the recordings by category. Search for *Liquid* and open [Water relay](http://127.0.0.1:8768/#gallery/physics-relay). At 0.11 s the two sliders are coupled through the moving water surface. Switch to the collision view to see the particles.
+
+![Water relay in the Studio gallery](lab/studio.png)
+
+| [Servo arm](http://127.0.0.1:8768/#gallery/physics-servo) | [Hammock](http://127.0.0.1:8768/#gallery/physics-hammock) | [Sieve](http://127.0.0.1:8768/#gallery/physics-sieve) |
+| --- | --- | --- |
+| ![Servo](lab/servo.png) | ![Loaded fabric](lab/hammock.png) | ![Grain separation](lab/sieve.png) |
+| [Soft grasp](http://127.0.0.1:8768/#gallery/physics-pinch) | [Orbital stirrer](http://127.0.0.1:8768/#gallery/physics-stir) | [Cooperative lift](http://127.0.0.1:8768/#gallery/team_lift) |
+| ![Soft grasp](lab/pinch.png) | ![Stirrer](lab/stir.png) | ![Two pads and a crate](lab/team_lift.png) |
+
+**What the IDs mean.** Rigid fittings inherit the recorded link ID. The bench and fixed hardware have separate labels. Components with additional motion, such as the stirrer crank, telescoping rods and changing liquid levels, have separate IDs and invalid flow. The hardware has no effect on forces, contacts or recorded rewards. Use the geometry recorded in the export settings when comparing masks.
+
+**Coverage.** The package includes the fitted geometry for 137 laboratory models. Five offline demonstrations use it directly, including the gripper, door, beam, water channel and cooperative lift. The full library needs a matching RoboPhysics archive. The three robot trials retain their supplied meshes. Unrecognized mesh layouts use the recorded surfaces. Studio reads only JSON from the replay pages.
+
+**Rebuild.** The [compiler](../examples/compile_lab.py) takes the geometry program from [RoboAssets](https://github.com/RoboGoGoGo/RoboAssets/tree/0ceec1d08b4c622f3e4bfb0c968c4399449a1123). It verifies the copy used by [RoboPhysics](https://github.com/RoboGoGoGo/RoboPhysics/tree/a5ff3f8f4cd528796f53565d9adabf764dd9a985) before compiling rigid surfaces with Node.js. RoboGraphics uses the resulting local triangles, normals and materials at runtime. The engine continues to supply motion, deforming vertices and particle positions. Run these commands with the sibling checkouts and an installed RoboGraphics package. The second command uses Blender 4.5 for the photos.
+
+~~~sh
+PYTHONPATH=../roboassets/src python examples/compile_lab.py
+python examples/lab_views.py --out runs/lab --photos
+~~~
+
+
 **Shared crate push** and **One dog pushing** use the same starting state and
 3 kg crate. The second trial disables the right gait while keeping its posture
 controller active. Both trials advance over 30 cm. The gallery scores a trial

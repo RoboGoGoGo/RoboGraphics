@@ -124,7 +124,7 @@ def flow_color(flow):
 class Capture:
     def __init__(self, studio, p, *, multi=False):
         key = p.get("scene", "workbench")
-        rig, motion, light = studio.load(key)
+        rig, motion, light = studio.load(key, p.get("geometry", "detailed"))
         self.rig = rig
         self.motion = motion
         self.index = number(p, "frame", 0, 0, len(motion.frames) - 1, True)
