@@ -108,3 +108,13 @@ For a fresh solve, `evaluation/physics.json` contains the sampled configuration,
 Open [Performance](http://127.0.0.1:8768/#performance/warehouse) and choose a resolution, camera count, sensor and number of timed frames. **Run benchmark** reports views per second, median and 95th percentile capture times, and the timing trace. The JSON includes settings and available device telemetry. The measurement includes motion updates, rasterization, sensor effects and readback after two warm-ups. It excludes flow, encoding, browser transport and Cycles.
 
 To reproduce the video, install the [Studio dependencies](../README.md#open-robographics-studio) and run `python examples/studio_tour.py` on a Vulkan host.
+
+
+### Shared crate push
+
+The two robot models in the shared push come from the RoboAssets robot dog.
+RoboPhysics advances their joints and a free crate. The renderer uses the
+[packaged equipment](../python/robographics/data/push_equipment.json) from
+[RoboAssets](https://github.com/RoboGoGoGo/RoboAssets/blob/main/docs/lab-models.md)
+for the crate, protective bumpers and marked floor. Both the paired and
+single-gait recordings use the same geometry.

@@ -372,41 +372,29 @@ def push_pair():
         Light((0.35, 0.75, 1.0), (0, -0.4, 0.2), 1.65, 3.4),
     )
     b = Dressing(rig)
-    b.block("ground", BLACK, (0, 0, -0.035), (40, 40, 0.05))
-    b.block(
-        "platform",
-        Material((145, 163, 169), 0.75, 0, "rubber"),
-        (0, -0.38, -0.012),
-        (2.5, 2.8, 0.024),
-        0.003,
-    )
-    for k in ("left", "right"):
+    # Portable RoboAssets geometry. Keep instance and piece ordering stable.
+    asset = json.loads(ARCHIVE.with_name("push_equipment.json").read_bytes())
+    paints = {
+        "MAT": Material((145, 163, 169), 0.75, 0, "rubber"),
+        "BLACK": BLACK,
+        "INK": INK,
+        "IVORY": IVORY,
+        "BRASS": BRASS,
+        "ORANGE": ORANGE,
+    }
+
+    def lane(blocks):
+        for name, paint, center, size, bevel in blocks:
+            b.block(name, paints[paint], center, tuple(size), bevel)
+
+    lane(asset["lane"][:2])
+    for k in asset["mounts"]:
         b.asset("dog", live=True, prefix=k + ".")
-        for x in (-0.055, 0.0, 0.055):
-            b.add(k + " bumper", sphere(0.04), RUBBER, pose((x, -0.286, 0.432)), k + ".base")
-    for i in range(-2, 13):
-        for x in (-0.94, 0.94):
-            b.block(
-                "distance marks",
-                ORANGE if i == 8 else IVORY,
-                (x, -0.03 - i * 0.10, 0.0002),
-                (0.18 if i == 8 else 0.08, 0.011, 0.0004),
-            )
-    for x in (-0.78, 0.78):
-        b.block("sidelines", IVORY, (x, -0.38, 0.0002), (0.009, 2.68, 0.0004))
-    b.block("crate", INK, (0, 0, 0), (1.16, 0.34, 0.48), 0.009, "crate")
-    for x in (-0.47, 0.47):
-        b.block("crate", BRASS, (x, 0, 0), (0.042, 0.343, 0.483), 0.002, "crate")
-    for x in (-0.30, 0.0, 0.30):
-        for sign in (-1, 1):
-            b.block(
-                "crate",
-                IVORY,
-                (x + sign * 0.036, 0, 0.241),
-                (0.018, 0.119, 0.002),
-                parent="crate",
-                angle=-sign * 0.7,
-            )
+        for center in asset["bumpers"]:
+            b.add(k + " bumper", sphere(asset["bumper_radius"]), RUBBER, pose(center), k + ".base")
+    lane(asset["lane"][2:])
+    for paint, center, size, bevel, angle in asset["crate"]:
+        b.block("crate", paints[paint], center, tuple(size), bevel, "crate", angle)
     return rig
 
 
