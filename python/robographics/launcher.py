@@ -10,7 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 
-def _live(port):
+def _live(port, *, stopping=False):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
     try:
         conn.request("GET", "/")
@@ -23,6 +23,13 @@ def _live(port):
             return "foreground"
     except ConnectionRefusedError:
         return None
+    except PermissionError as exc:
+        raise ValueError(f"Permission denied connecting to localhost on port {port}.") from exc
+    except ConnectionResetError:
+        # A terminating server can reset an accepted connection before its
+        # listening socket closes. Wait for a definitive response or refusal.
+        if stopping:
+            raise
     except (OSError, http.client.HTTPException):
         pass
     finally:
@@ -73,7 +80,11 @@ def _stop(port, live, receipt):
     os.kill(int(pid), signal.SIGTERM)
     for _ in range(100):
         time.sleep(0.05)
-        if _live(port) != live:
+        try:
+            current = _live(port, stopping=True)
+        except ConnectionResetError:
+            continue
+        if current != live:
             receipt.unlink(missing_ok=True)
             print(f"Stopped RoboGraphics Studio on port {port}.")
             return

@@ -378,6 +378,14 @@ class Studio:
 
 
 def server(studio, port, archives=()):
+    # A checkout can be updated while Studio is running. Keep the browser
+    # interface paired with the Python API that started this server.
+    assets = files("robographics").joinpath("studio_data")
+    ui = {
+        "/": (assets.joinpath("index.html").read_bytes(), "text/html"),
+        "/studio.css": (assets.joinpath("studio.css").read_bytes(), "text/css"),
+        "/studio.js": (assets.joinpath("studio.js").read_bytes(), "text/javascript"),
+    }
     library = Library(studio, archives)
     instance = os.environ.pop("ROBOGRAPHICS_STUDIO_INSTANCE", "foreground")
     worker = ThreadPoolExecutor(1)
@@ -425,14 +433,8 @@ def server(studio, port, archives=()):
                         data, mime = json.dumps(result).encode(), "application/json"
                     else:
                         data, mime = _image(result, "PNG"), "image/png"
-                elif path in ("/", "/studio.css", "/studio.js"):
-                    name = path[1:] or "index.html"
-                    data = files("robographics").joinpath("studio_data", name).read_bytes()
-                    mime = {
-                        "index.html": "text/html",
-                        "studio.css": "text/css",
-                        "studio.js": "text/javascript",
-                    }[name]
+                elif path in ui:
+                    data, mime = ui[path]
                 elif path in (
                     "/calibration",
                     "/benchmark",

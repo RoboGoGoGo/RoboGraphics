@@ -202,10 +202,10 @@ function list() {
   let prev = "",
     n = 0;
   for (const [key, title] of items) {
-    if (![key, title, groups[key]].join(" ").toLowerCase().includes(q)) continue;
     const stock = !key.startsWith("physics-");
     if (!q && stock !== (library === "featured")) continue;
-    const group = stock ? "Featured" : groups[key];
+    const group = stock ? "Featured" : groups[key] || "RoboPhysics";
+    if (![key, title, group].join(" ").toLowerCase().includes(q)) continue;
     if (prev !== group) {
       const g = document.createElement("div");
       g.className = "group";
@@ -1222,7 +1222,8 @@ $("replay").onclick = () => {
     const catalog = await (await get("catalog")).json();
     setupPanels(catalog);
     $("photoOptions").hidden = !catalog.photo;
-    groups = catalog.groups;
+    // Older background servers can serve the updated UI without scene categories.
+    groups = catalog.groups ?? {};
     items = catalog.items.sort(([a], [b]) =>
       (groups[a] || "").localeCompare(groups[b] || "")
     );

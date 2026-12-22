@@ -16,7 +16,9 @@ then [export both trials](docs/training.md) with instructions, controls, RGB-D a
 Run `make robographics/run` from the RoboGoGoGo workspace or `make run` from this repository
 to open [Studio on port 8768](http://127.0.0.1:8768)
 and get your terminal prompt back. Running it again reuses the active
-server and its settings. Use `make robographics/stop` from the workspace or `make stop` here before changing launch options.
+server and its settings. Studio loads its browser interface and Python code together at startup.
+After updating the checkout or changing launch options, finish any active exports and run
+`make robographics/stop && make robographics/run` from the workspace or `make stop && make run` here.
 For another port, pass the same `PORT=8870` to both commands. Background
 logs are in `runs/studio/server-8768.log` for the default port.
 
